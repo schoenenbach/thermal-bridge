@@ -298,18 +298,20 @@ const GeometryEditor: React.FC<GeometryEditorProps> = ({ filename }) => {
                                 <div style={{ flex: 1 }}>
                                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9em' }}>
                                         <tbody>
-                                            <tr>
-                                                <td style={{ fontWeight: 'bold', padding: '5px' }}>Psi-Value:</td>
-                                                <td style={{ padding: '5px' }}>{simResult.metrics?.psi_value?.toFixed(4)} W/mK</td>
-                                            </tr>
-                                            <tr>
-                                                <td style={{ fontWeight: 'bold', padding: '5px' }}>fRsi Factor:</td>
-                                                <td style={{ padding: '5px' }}>{simResult.metrics?.frsi_factor?.toFixed(3)}</td>
-                                            </tr>
-                                            <tr>
-                                                <td style={{ fontWeight: 'bold', padding: '5px' }}>Min Temp:</td>
-                                                <td style={{ padding: '5px' }}>{simResult.metrics?.temp_min?.toFixed(2)} °C</td>
-                                            </tr>
+                                            {[
+                                                ['Ψ', simResult.metrics?.psi_value, 4, 'W/(m·K)'],
+                                                ['L₂D', simResult.metrics?.l2d, 4, 'W/(m·K)'],
+                                                ['Indoor heat flow', simResult.metrics?.heat_flux_interior, 3, 'W/m'],
+                                                ['fRsi', simResult.metrics?.frsi_factor, 3, ''],
+                                                ['Min. surface temperature', simResult.metrics?.temp_min, 2, '°C'],
+                                            ].map(([label, value, digits, unit]) => (
+                                                <tr key={label}>
+                                                    <td style={{ fontWeight: 'bold', padding: '5px' }}>{label}</td>
+                                                    <td style={{ padding: '5px' }}>
+                                                        {value == null ? '—' : `${value.toFixed(digits)} ${unit}`}
+                                                    </td>
+                                                </tr>
+                                            ))}
                                         </tbody>
                                     </table>
                                 </div>

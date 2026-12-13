@@ -41,7 +41,7 @@ class DeclarativeGeometry(SketchGeometry):
         else:
             self.data = yaml_content
             
-        self.vars = self.data.get('variables', {})
+        self.vars = dict(self.data.get('variables', {}))
         self._resolve_variables()
         
         # --- Validate with Pydantic ---
@@ -125,45 +125,25 @@ class DeclarativeGeometry(SketchGeometry):
             return data
             
     def _register_materials(self):
-        """Register local materials from YAML to the registry."""
+        """Keep material properties and any generated IDs local to this scenario."""
         registry = MaterialRegistry.get()
-        
-        # Reserved IDs for core materials (Must match geometry.MaterialID)
-        # Reserved IDs for core materials (Must match geometry.MaterialID)
-        RESERVED_IDS = {
-            "AIR_EXT": MaterialID.AIR_EXT,
-            "AIR_INT": MaterialID.AIR_INT,
-            "WALL": MaterialID.WALL,
-            "INSULATION": MaterialID.INSULATION,
-            "REVEAL_INS": MaterialID.REVEAL_INS,
-            "FRAME": MaterialID.FRAME,
-            "GLASS": MaterialID.GLASS,
-            "SPACER": MaterialID.SPACER,
-            "CAVITY": MaterialID.CAVITY,
-            "STYRODUR": MaterialID.STYRODUR,
-            "CONCRETE": MaterialID.CONCRETE,
-            "WOOD": MaterialID.WOOD,
-            "ALUMINUM": MaterialID.ALUMINUM
-        }
-        
+        self.local_materials = {}
+        next_id = max([99, *registry.solver_id_map,
+                       *(m.solver_id for m in self.model.materials if m.solver_id is not None)]) + 1
         for mat in self.model.materials:
-            mat_dict = {
-                "id": mat.id,
-                "name": mat.id, 
-                "lambda": mat.lambda_val,
-                "color": mat.color,
-                "description": mat.description or ""
-            }
-            
-            # Priority 1: Explicit solver_id from YAML
-            if mat.solver_id is not None:
-                mat_dict["id_numeric"] = mat.solver_id
-            
-            # Priority 2: Reserved Name check
-            elif mat.id in RESERVED_IDS:
-                mat_dict["id_numeric"] = RESERVED_IDS[mat.id]
-                
-            registry._register_material(mat_dict)
+            if mat.solver_id is None:
+                mat.solver_id = getattr(MaterialID, mat.id, None)
+            if mat.solver_id is None:
+                mat.solver_id = next_id
+                next_id += 1
+            self.local_materials[mat.id] = mat
+
+    def material_id(self, name):
+        """Look up measurement filters without silently substituting WALL."""
+        if isinstance(name, int):
+            return name
+        prop = self.local_materials.get(name) or MaterialRegistry.get().get_by_id(name)
+        return prop.solver_id if prop else getattr(MaterialID, name.upper(), None)
 
     def _setup_canvas(self):
         self.set_canvas(
@@ -180,15 +160,13 @@ class DeclarativeGeometry(SketchGeometry):
 
     def _resolve_material(self, mat_val: Union[str, int]) -> tuple[int, float]:
         """Resolve material ID/Lambda from string or int."""
-        from library.material_registry import MaterialRegistry
-        registry = MaterialRegistry.get()
         
         # 1. Direct Integer (Legacy or Solver ID)
         if isinstance(mat_val, int):
             return (mat_val, 0.025) # Default lambda? Or lookup?
             
         # 2. String Lookup
-        prop = registry.get_by_id(mat_val)
+        prop = self.local_materials.get(mat_val) or MaterialRegistry.get().get_by_id(mat_val)
         if prop:
             return (prop.solver_id, prop.lambda_val)
             

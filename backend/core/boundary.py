@@ -189,7 +189,8 @@ def pad_domain_for_convective_bc(
     grid_map: np.ndarray,
     dx_array: np.ndarray,
     dy_array: np.ndarray,
-    conv_bcs: Dict[str, Dict[str, float]]
+    conv_bcs: Dict[str, Dict[str, float]],
+    interior_temperature: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int]:
     """
     Extend domain with air layers for convective boundary conditions.
@@ -238,9 +239,10 @@ def pad_domain_for_convective_bc(
     grid_map_padded = np.full((ny_new, nx_new), MaterialID.AIR_EXT, dtype=int)
     grid_map_padded[y_off:y_off + original_ny, x_off:x_off + original_nx] = grid_map
     
-    # Set air material based on temperature (warm = INT, cold = EXT)
+    # Legacy callers can omit the interior temperature.
     def classify_air(T: float) -> int:
-        return MaterialID.AIR_INT if T > 10.0 else MaterialID.AIR_EXT
+        interior = T == interior_temperature if interior_temperature is not None else T > 10.0
+        return MaterialID.AIR_INT if interior else MaterialID.AIR_EXT
     
     if pad_bottom:
         T_val = float(conv_bcs['bottom'].get('T', 20.0))
@@ -276,53 +278,31 @@ def apply_convective_boundary_conductances(
     Gv: np.ndarray,
     dx_array: np.ndarray,
     conv_bcs: Dict[str, Dict[str, float]],
-    ny: int
+    ny: int,
+    dy_array: Optional[np.ndarray] = None,
 ) -> None:
+    """Apply the padded surface-node convention G = face length / R on each side.
+
+    Insulate tangential links in the padding, including the shared corner
+    nodes. This keeps adjacent air layers from exchanging heat directly.
     """
-    Set explicit boundary conductances for convective BC layers.
-    
-    This is called AFTER pad_domain_for_convective_bc and calculates G = A/R
-    for the links between the air layer and the first solid layer.
-    
-    Also disables lateral heat flow in air layers to prevent short circuits.
-    
-    Args:
-        Gh: Horizontal conductance matrix [W/K] - modified in place
-        Gv: Vertical conductance matrix [W/K] - modified in place
-        dx_array: Cell widths including padding [mm]
-        conv_bcs: Dict of convective BCs per side
-        ny: Number of rows in the padded domain
-    """
-    dx_m = dx_array / 1000.0  # Convert to meters
-    
-    # Bottom boundary
-    if 'bottom' in conv_bcs:
-        R_bottom = float(conv_bcs['bottom'].get('R', 0.13))
-        # Link index 0 connects row 0 (air) and row 1 (surface)
-        Gv[0, :] = dx_m / R_bottom
-        # Disable lateral flow in air layer
+    if "bottom" in conv_bcs:
+        Gv[0, :] = dx_array / 1000 / conv_bcs["bottom"].get("R", 0.13)
+    if "top" in conv_bcs:
+        Gv[ny - 2, :] = dx_array / 1000 / conv_bcs["top"].get("R", 0.04)
+    if "left" in conv_bcs or "right" in conv_bcs:
+        if dy_array is None:
+            raise ValueError("Horizontal boundary conductances require cell heights")
+        if "left" in conv_bcs:
+            Gh[:, 0] = dy_array / 1000 / conv_bcs["left"].get("R", 0.13)
+            Gv[:, 0] = 0.0
+        if "right" in conv_bcs:
+            Gh[:, -2] = dy_array / 1000 / conv_bcs["right"].get("R", 0.04)
+            Gv[:, -1] = 0.0
+    if "bottom" in conv_bcs:
         Gh[0, :] = 0.0
-    
-    # Top boundary
-    if 'top' in conv_bcs:
-        R_top = float(conv_bcs['top'].get('R', 0.04))
-        # Link at ny-2 connects row (ny-2) and row (ny-1 = top air)
-        Gv[ny - 2, :] = dx_m / R_top
-        # Disable lateral flow in air layer
-        Gh[ny - 1, :] = 0.0
-    
-    # Left boundary (similar logic for horizontal)
-    if 'left' in conv_bcs:
-        R_left = float(conv_bcs['left'].get('R', 0.13))
-        dy_m = np.ones(ny) * 0.001  # Placeholder, we'd need dy_array
-        # For now just disable lateral flow
-        Gv[:, 0] = 0.0
-    
-    # Right boundary
-    if 'right' in conv_bcs:
-        R_right = float(conv_bcs['right'].get('R', 0.04))
-        # Disable lateral flow
-        Gv[:, -1] = 0.0
+    if "top" in conv_bcs:
+        Gh[-1, :] = 0.0
 
 
 class BoundaryConditionAssembler:

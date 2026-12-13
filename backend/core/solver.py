@@ -33,8 +33,8 @@ import matplotlib.pyplot as plt
 from io import BytesIO
 from typing import Tuple, Dict, Optional, Union, BinaryIO
 
-from backend.core.config import TEMP_INT, TEMP_EXT, RSI_WALL, RSE, RSI_CORNER
-from backend.core.geometry import MaterialID
+from backend.core.boundary import get_interface_mask
+from backend.core.config import TEMP_INT, TEMP_EXT, RSI_WALL
 
 # --- C++ Library Loading ---
 SO_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "solver", "thermal_solver_core.so"))
@@ -47,42 +47,24 @@ def get_solver_lib():
     if _lib is not None:
         return _lib
     
-    try:
-        _lib = ctypes.CDLL(SO_PATH)
-        
-        # solve_general_conductance signature
-        _lib.solve_general_conductance.argtypes = [
-            ctypes.POINTER(ctypes.c_double),  # temp (in/out)
-            ctypes.POINTER(ctypes.c_double),  # Gh
-            ctypes.POINTER(ctypes.c_double),  # Gv
-            ctypes.POINTER(ctypes.c_int),     # fixed_mask
-            ctypes.POINTER(ctypes.c_double),  # fixed_values
-            ctypes.c_int,                     # rows
-            ctypes.c_int,                     # cols
-            ctypes.c_int,                     # iterations
-            ctypes.c_double,                  # omega (SOR)
-            ctypes.c_double                   # tol
-        ]
-        _lib.solve_general_conductance.restype = ctypes.c_double
-        
-        # Legacy uniform grid solvers (if needed)
-        if hasattr(_lib, 'solve_red_black'):
-            _lib.solve_red_black.argtypes = [
-                ctypes.POINTER(ctypes.c_double),
-                ctypes.POINTER(ctypes.c_double),
-                ctypes.POINTER(ctypes.c_int),
-                ctypes.POINTER(ctypes.c_double),
-                ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                ctypes.c_double
-            ]
-            _lib.solve_red_black.restype = ctypes.c_double
-            
-        print("[INFO] C++ Accelerated Solver Loaded.")
-        return _lib
-        
-    except Exception as e:
-        print(f"[ERROR] Failed to load C++ solver: {e}")
-        raise
+    lib = ctypes.CDLL(SO_PATH)
+    real = ctypes.POINTER(ctypes.c_double)
+    integer = ctypes.POINTER(ctypes.c_int)
+    size = ctypes.c_int
+    scalar = ctypes.c_double
+    lib.solve_general_conductance.argtypes = [
+        real, real, real, integer, real, size, size, size, scalar, scalar
+    ]
+    lib.solve_general_conductance.restype = scalar
+    lib.solve_transient_step.argtypes = [
+        real, real, real, real, real, integer, real, size, size, size, scalar, scalar
+    ]
+    lib.solve_transient_step.restype = scalar
+    if hasattr(lib, "solve_red_black"):
+        lib.solve_red_black.argtypes = [real, real, integer, real, size, size, size, scalar]
+        lib.solve_red_black.restype = scalar
+    _lib = lib
+    return lib
 
 
 # --- Conductance Calculation ---
@@ -199,75 +181,35 @@ def build_sparse_system(Gh: np.ndarray,
     """
     rows, cols = Gh.shape
     n = rows * cols
-    
-    # Prepare sparse matrix entries using COO format
-    row_idx = []
-    col_idx = []
-    data = []
-    
-    b = np.zeros(n)
-    
-    def idx(r, c):
-        return r * cols + c
-    
-    for r in range(rows):
-        for c in range(cols):
-            i = idx(r, c)
-            
-            if fixed_mask[r, c]:
-                # Dirichlet condition: T_i = fixed_value
-                row_idx.append(i)
-                col_idx.append(i)
-                data.append(1.0)
-                b[i] = fixed_values[r, c]
-            else:
-                # Interior/adiabatic node: balance equation
-                # Collect conductances to neighbors
-                g_sum = 0.0
-                
-                # Left neighbor (c-1)
-                if c > 0:
-                    g_left = Gh[r, c-1]  # Conductance from (r,c-1) to (r,c)
-                    g_sum += g_left
-                    row_idx.append(i)
-                    col_idx.append(idx(r, c-1))
-                    data.append(-g_left)
-                
-                # Right neighbor (c+1)
-                if c < cols - 1:
-                    g_right = Gh[r, c]  # Conductance from (r,c) to (r,c+1)
-                    g_sum += g_right
-                    row_idx.append(i)
-                    col_idx.append(idx(r, c+1))
-                    data.append(-g_right)
-                
-                # Bottom neighbor (r-1)
-                if r > 0:
-                    g_bottom = Gv[r-1, c]  # Conductance from (r-1,c) to (r,c)
-                    g_sum += g_bottom
-                    row_idx.append(i)
-                    col_idx.append(idx(r-1, c))
-                    data.append(-g_bottom)
-                
-                # Top neighbor (r+1)
-                if r < rows - 1:
-                    g_top = Gv[r, c]  # Conductance from (r,c) to (r+1,c)
-                    g_sum += g_top
-                    row_idx.append(i)
-                    col_idx.append(idx(r+1, c))
-                    data.append(-g_top)
-                
-                # Diagonal entry (sum of conductances)
-                row_idx.append(i)
-                col_idx.append(i)
-                data.append(g_sum if g_sum > 0 else 1.0)  # Avoid zero diagonal
-                
-                b[i] = 0.0
-    
-    # Build sparse matrix in COO format, then convert to CSR for efficient solving
-    A = sparse.coo_matrix((data, (row_idx, col_idx)), shape=(n, n)).tocsr()
-    
-    return A, b
+    fixed = np.asarray(fixed_mask, dtype=bool)
+    free = ~fixed.ravel()
+
+    # Each link contributes to both endpoints. Exclude the last column/row
+    # because conductance arrays have a spare entry at each domain edge.
+    diagonal = np.zeros((rows, cols), dtype=float)
+    diagonal[:, 1:] += Gh[:, :-1]
+    diagonal[:, :-1] += Gh[:, :-1]
+    diagonal[1:, :] += Gv[:-1, :]
+    diagonal[:-1, :] += Gv[:-1, :]
+    diagonal[fixed | (diagonal <= 0)] = 1.0
+
+    # In row-major order horizontal neighbours are one entry apart and
+    # vertical neighbours are cols entries apart. Keep fixed columns in
+    # free equations, but give each fixed row just its identity entry.
+    bands = {0: diagonal.ravel()}
+    if cols > 1:
+        horizontal = np.negative(Gh, dtype=float)
+        horizontal[:, -1] = 0  # no link from a row end to the next row
+        links = horizontal.ravel()[:-1]
+        bands[-1] = links * free[1:]
+        bands[1] = links * free[:-1]
+    if rows > 1:
+        links = -Gv[:-1, :].ravel()
+        bands[-cols] = links * free[cols:]
+        bands[cols] = links * free[:-cols]
+    matrix = sparse.diags(list(bands.values()), list(bands), shape=(n, n), format="csr")
+    rhs = np.where(fixed, fixed_values, 0.0).ravel()
+    return matrix, rhs
 
 
 def solve_sparse(Gh: np.ndarray,
@@ -420,6 +362,28 @@ def solve_with_cavity_iteration(
 
 
 # --- Solving ---
+def _native_grid(temp, Gh, Gv, fixed_mask, fixed_values):
+    """Put all physical cells inside the C++ sweep, including insulated edges.
+
+    The native kernels reserve their outer row/column for boundary values.
+    A fixed ring with zero outgoing links makes an insulated edge a zero
+    flux face without overwriting the edge cell or losing its heat capacity.
+    """
+    if temp.ndim != 2 or any(a.shape != temp.shape for a in (Gh, Gv, fixed_mask, fixed_values)):
+        raise ValueError("Temperature, conductances and boundary arrays must share a 2D shape")
+    field, gh, gv, values = (np.pad(np.asarray(a, dtype=np.float64, order="C"), 1)
+                             for a in (temp, Gh, Gv, fixed_values))
+    mask = np.pad(np.asarray(fixed_mask, dtype=np.int32, order="C"), 1, constant_values=1)
+    gh[:, -2] = 0
+    gv[-2, :] = 0
+    np.copyto(field, values, where=mask.astype(bool))
+    return field, gh, gv, mask, values
+
+
+def _pointer(array):
+    return array.ctypes.data_as(ctypes.POINTER(np.ctypeslib.as_ctypes_type(array.dtype)))
+
+
 def solve(temp: np.ndarray,
           Gh: np.ndarray,
           Gv: np.ndarray,
@@ -463,28 +427,13 @@ def solve(temp: np.ndarray,
     
     lib = get_solver_lib()
     
-    # Prepare contiguous arrays for C++
-    temp_c = np.ascontiguousarray(temp, dtype=np.float64)
-    gh_c = np.ascontiguousarray(Gh, dtype=np.float64)
-    gv_c = np.ascontiguousarray(Gv, dtype=np.float64)
-    mask_c = np.ascontiguousarray(fixed_mask.astype(np.int32))
-    val_c = np.ascontiguousarray(fixed_values, dtype=np.float64)
-    
-    rows, cols = temp.shape
-    
-    p_temp = temp_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_gh = gh_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_gv = gv_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_mask = mask_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    p_val = val_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    
+    arrays = _native_grid(temp, Gh, Gv, fixed_mask, fixed_values)
+    pointers = tuple(_pointer(a) for a in arrays)
+    rows, cols = arrays[0].shape
     for k in range(0, max_iter, batch_size):
-        diff = lib.solve_general_conductance(
-            p_temp, p_gh, p_gv, p_mask, p_val,
-            rows, cols, batch_size, omega, tol
-        )
-        
-        step = k + batch_size
+        count = min(batch_size, max_iter - k)
+        diff = lib.solve_general_conductance(*pointers, rows, cols, count, omega, tol)
+        step = k + count
         if verbose and step % 10000 == 0:
             print(f"  Iteration {step}/{max_iter}: Diff={diff:.2e}")
             
@@ -497,7 +446,7 @@ def solve(temp: np.ndarray,
             break
     
 
-    return temp_c
+    return arrays[0][1:-1, 1:-1].copy()
 
 
 def solve_transient(temp_current: np.ndarray,
@@ -531,131 +480,112 @@ def solve_transient(temp_current: np.ndarray,
     Returns:
         Updated temperature field (new time step)
     """
+    if dt <= 0 or steps < 1 or max_iter < 1:
+        raise ValueError("Time step, steps and iterations must be positive")
+    if temp_current.shape != temp_prev.shape or temp_current.shape != capacitance.shape:
+        raise ValueError("Temperatures and capacitance must share the same grid")
+
     lib = get_solver_lib()
-    
-    # Prepare types
-    temp_sol_c = np.ascontiguousarray(temp_current, dtype=np.float64)
-    temp_prev_c = np.ascontiguousarray(temp_prev, dtype=np.float64)
-    gh_c = np.ascontiguousarray(Gh, dtype=np.float64)
-    gv_c = np.ascontiguousarray(Gv, dtype=np.float64)
-    cap_c = np.ascontiguousarray(capacitance, dtype=np.float64)
-    mask_c = np.ascontiguousarray(fixed_mask.astype(np.int32))
-    val_c = np.ascontiguousarray(fixed_values, dtype=np.float64)
-    
-    rows, cols = temp_current.shape
-    
-    p_temp = temp_sol_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_prev = temp_prev_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_gh = gh_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_gv = gv_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_cap = cap_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    p_mask = mask_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    p_val = val_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-
-    # Note: solve_transient_step signature:
-    # double solve_transient_step(double *temp_sol, const double *temp_prev,
-    #                             const double *cond_h, const double *cond_v,
-    #                             const double *capacitance, const int *fixed_mask,
-    #                             const double *fixed_values, int rows, int cols,
-    #                             int iterations, double dt, double omega)
-    
-    if not hasattr(lib, 'solve_transient_step'):
-         # Bind it if not done
-         lib.solve_transient_step.argtypes = [
-            ctypes.POINTER(ctypes.c_double), # temp_sol
-            ctypes.POINTER(ctypes.c_double), # temp_prev
-            ctypes.POINTER(ctypes.c_double), # Gh
-            ctypes.POINTER(ctypes.c_double), # Gv
-            ctypes.POINTER(ctypes.c_double), # Cap
-            ctypes.POINTER(ctypes.c_int),    # Mask
-            ctypes.POINTER(ctypes.c_double), # Values
-            ctypes.c_int, ctypes.c_int,      # rows, cols
-            ctypes.c_int,                    # iterations
-            ctypes.c_double,                 # dt
-            ctypes.c_double                  # omega
-         ]
-         lib.solve_transient_step.restype = ctypes.c_double
-
-    # Perform time steps
-    # Note: For multiple steps, we would need to ping-pong buffers. 
-    # For now, we assume 1 step at a time is managed by the caller, 
-    # OR we update temp_prev internally if steps > 1 (not implemented for simplicity)
-    
-    diff = lib.solve_transient_step(
-        p_temp, p_prev, p_gh, p_gv, p_cap, p_mask, p_val,
-        ctypes.c_int(rows), ctypes.c_int(cols), ctypes.c_int(max_iter), 
-        ctypes.c_double(dt), ctypes.c_double(omega)
-    )
-    
-    return temp_sol_c
+    field, gh, gv, mask, values = _native_grid(temp_current, Gh, Gv, fixed_mask, fixed_values)
+    previous = np.pad(np.asarray(temp_prev, dtype=np.float64, order="C"), 1)
+    capacity = np.pad(np.asarray(capacitance, dtype=np.float64, order="C"), 1)
+    pointers = tuple(_pointer(a) for a in (field, previous, gh, gv, capacity, mask, values))
+    for step in range(steps):
+        if step:
+            previous[:] = field
+        for start in range(0, max_iter, 25):
+            count = min(25, max_iter - start)
+            diff = lib.solve_transient_step(*pointers, *field.shape, count, dt, omega)
+            if diff < tol:
+                break
+    return field[1:-1, 1:-1].copy()
 
 
 # --- Psi / fRsi Calculation ---
+def heat_flow_from_mask(temp: np.ndarray, Gh: np.ndarray, Gv: np.ndarray,
+                        mask: np.ndarray) -> float:
+    """Net heat leaving a region in W/m. Each crossing link is counted once."""
+    # A positive link flow points right/up. Reverse it if the masked cell
+    # is the second endpoint. Absolute values would lose real flow reversals.
+    region = np.asarray(mask, dtype=bool)
+    total = 0.0
+    for g, a, b in ((Gh, np.s_[:, :-1], np.s_[:, 1:]),
+                    (Gv, np.s_[:-1, :], np.s_[1:, :])):
+        crossing = region[a] != region[b]
+        flow = g[a][crossing] * (temp[a][crossing] - temp[b][crossing])
+        total += np.sum(np.where(region[a][crossing], flow, -flow))
+    return float(total)
+
+
+def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistance):
+    """Return solid-face temperatures, material IDs and face lengths in metres.
+
+    Use the actual solved link heat flow to recover the temperature drop
+    across the air film. A corner cell can contribute two different faces.
+    """
+    temperatures, materials, lengths = [], [], []
+    for side in ("left", "right", "down", "up"):
+        y, x = get_interface_mask(grid_map, air_mask, side)
+        if side in ("left", "right"):
+            area = dy_m[y]
+            g = Gh[y, x]
+            air = y, x + (side == "right")
+            solid = y, x + (side == "left")
+        else:
+            area = dx_m[x]
+            g = Gv[y, x]
+            air = y + (side == "up"), x
+            solid = y + (side == "down"), x
+        q = g * (temp[air] - temp[solid])
+        temperatures.append(temp[air] - q * resistance / area)
+        materials.append(grid_map[solid])
+        lengths.append(area)
+    return np.concatenate(temperatures), np.concatenate(materials), np.concatenate(lengths)
+
+
+def reference_conductance(components, conductivities, rsi, rse):
+    """Sum U times projected length for the specified 1D reference in W/(m·K)."""
+    if not components:
+        return None
+    total = 0.0
+    for component in components:
+        values = (component.length_mm, component.u_value, *component.layers_mm.values())
+        if any(isinstance(v, str) for v in values):
+            raise ValueError("Unresolved variable in Ψ reference")
+        u = component.u_value
+        if u is None:
+            resistance = rsi + rse
+            for material, thickness_mm in component.layers_mm.items():
+                k = conductivities.get(material)
+                if k is None or not np.isfinite(k) or k <= 0:
+                    raise ValueError(f"Missing or invalid conductivity for Ψ reference material {material}")
+                resistance += thickness_mm / (1000 * k)
+            u = 1.0 / resistance
+        total += component.length_mm / 1000 * u
+    return total
+
+
 def calculate_thermal_results(temp: np.ndarray,
                                Gh: np.ndarray,
                                Gv: np.ndarray,
                                grid_map: np.ndarray,
                                mask_int: np.ndarray,
                                dx_m: float,
-                               rsi: float = RSI_WALL) -> Dict:
-    """
-    Calculate thermal bridge metrics from solved temperature field.
-    
-    Args:
-        temp: Solved temperature field
-        Gh, Gv: Conductance matrices
-        grid_map: Material ID grid
-        mask_int: Interior air mask
-        dx_m: Grid cell size in meters
-        rsi: Interior surface resistance for fRsi calculation
-        
-    Returns:
-        Dictionary with L2D, fRsi, MinT values
-    """
-    # Total flux from interior air
-    dt_h = temp[:, :-1] - temp[:, 1:]
-    flow_h = Gh[:, :-1] * dt_h
-    m_curr = mask_int[:, :-1]
-    m_next = mask_int[:, 1:]
-    
-    flux = np.sum(flow_h[m_curr & (~m_next)]) + np.sum(flow_h[(~m_curr) & m_next])
-    
-    dt_v = temp[:-1, :] - temp[1:, :]
-    flow_v = Gv[:-1, :] * dt_v
-    m_curr_v = mask_int[:-1, :]
-    m_next_v = mask_int[1:, :]
-    
-    flux += np.sum(flow_v[m_curr_v & (~m_next_v)]) + np.sum(flow_v[(~m_curr_v) & m_next_v])
-    
-    l2d = flux / (TEMP_INT - TEMP_EXT)
-    
-    # Minimum surface temperature
-    padded = np.pad(mask_int, 1)
-    boundary = (
-        (padded[:-2, 1:-1] | padded[2:, 1:-1] | padded[1:-1, :-2] | padded[1:-1, 2:])
-        & (~mask_int) 
-        & (grid_map != MaterialID.AIR_EXT)
+                               rsi: float = RSI_WALL,
+                               t_int: float = TEMP_INT,
+                               t_ext: float = TEMP_EXT) -> Dict:
+    """Uniform square-cell results using conductances including the air films."""
+    flux = heat_flow_from_mask(temp, Gh, Gv, mask_int)
+    ny, nx = temp.shape
+    surfaces, _, _ = surface_temperatures(
+        temp, Gh, Gv, grid_map, mask_int, np.full(nx, dx_m), np.full(ny, dx_m), rsi
     )
-    y, x = np.where(boundary)
-    
-    min_temp = TEMP_INT
-    if len(y) > 0:
-        # Get conductivity from nearest solid (approximation)
-        # For accurate calculation, use actual material conductivity
-        t_node = temp[y, x]
-        # Simple approximation: assume k ~ 0.5 for mixed materials
-        k_est = 0.5
-        r1 = dx_m / (2 * k_est)
-        r2 = rsi
-        t_si = (TEMP_INT * r1 + t_node * r2) / (r1 + r2)
-        min_temp = np.min(t_si)
-    
-    frsi = (min_temp - TEMP_EXT) / (TEMP_INT - TEMP_EXT)
-    
+    minimum = float(surfaces.min()) if surfaces.size else None
+    delta = t_int - t_ext
     return {
-        'L2D': l2d,
-        'fRsi': frsi,
-        'MinT': min_temp
+        "L2D": flux / delta if delta else None,
+        "fRsi": (minimum - t_ext) / delta if delta and minimum is not None else None,
+        "MinT": minimum,
     }
 
 
@@ -702,66 +632,24 @@ def plot_temperature_map(temp_grid: np.ndarray,
     step = 2.0
     
     def add_boundary_labels(cs):
-        for i, level in enumerate(cs.levels):
-            # In newer matplotlib, collections might be different, but this is traditional
-            # Use allsegs to get vertices directly (works in older and newer MPL)
-            segments = cs.allsegs[i] 
-            for v in segments:
-                if len(v) < 2: continue
-                # Find all boundary intersections for this path
-                boundary_pts = []
-                for pt in [v[0], v[-1]]:
-                    x, y = pt
-                    on_bottom = abs(y - yc[0]) < 0.5
-                    on_left = abs(x - xc[0]) < 0.5
-                    on_right = abs(x - xc[-1]) < 0.5
-                    on_top = abs(y - yc[-1]) < 0.5
-                    
-                    if on_bottom: boundary_pts.append((x, y, 'bottom'))
-                    if on_left: boundary_pts.append((x, y, 'left'))
-                    if on_right: boundary_pts.append((x, y, 'right'))
-                    if on_top: boundary_pts.append((x, y, 'top'))
-                
-                if not boundary_pts:
+        for level, segments in zip(cs.levels, cs.allsegs):
+            for vertices in segments:
+                if len(vertices) < 2:
                     continue
-                
-                # Heuristic for "most space": 
-                # Prioritize Left and Bottom as they usually converge less in this geometry.
-                # If both ends hit boundaries, prefer the one on Left or Bottom.
-                best_pt = None
-                for pt in boundary_pts:
-                    if pt[2] in ['left', 'bottom']:
-                        best_pt = pt
-                        break
-                if not best_pt:
-                    best_pt = boundary_pts[0]
-                
-                x, y, side = best_pt
-                
-                # Position label INSIDE the plot to avoid axis conflict
-                # Use a small offset proportional to domain size
-                off_x = width_mm * 0.015
-                off_y = height_mm * 0.015
-                
-                dx, dy = 0, 0
-                ha, va = 'center', 'center'
-                
-                if side == 'bottom':
-                    dy, va = off_y, 'bottom'
-                elif side == 'left':
-                    dx, ha = off_x, 'left'
-                elif side == 'right':
-                    dx, ha = -off_x, 'right'
-                elif side == 'top':
-                    dy, va = -off_y, 'top'
-                
-                plt.annotate(f"{level:.1f}°C", (x, y), 
-                             xytext=(dx, dy), textcoords='offset points',
-                             fontsize=7, color='black', fontweight='normal',
-                             ha=ha, va=va, alpha=0.9, clip_on=True,
-                             bbox=dict(boxstyle='round,pad=0.1', fc='white', ec='none', alpha=0.6))
+                for x, y in (vertices[0], vertices[-1]):
+                    if np.isclose(y, yc[0]):
+                        offset, ha, va = (0, 4), "center", "bottom"
+                    elif np.isclose(x, xc[0]):
+                        offset, ha, va = (4, 0), "left", "center"
+                    else:
+                        continue
+                    plt.annotate(f"{level:.1f}°C", (x, y), xytext=offset,
+                                 textcoords="offset points", fontsize=7,
+                                 ha=ha, va=va, alpha=0.9, clip_on=True,
+                                 bbox=dict(boxstyle="round,pad=0.1", fc="white", ec="none", alpha=0.6))
+                    break
 
-    if max_t > min_t:
+    if max_t > min_t and min(temp_grid.shape) >= 2:
         # Regular levels (excluding 12.6)
         levels = np.arange(np.ceil(min_t), np.floor(max_t) + 1, step)
         levels = levels[np.abs(levels - 12.6) > 0.05]

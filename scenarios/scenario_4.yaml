@@ -101,6 +101,13 @@ boundary_conditions:
     internal_check: {R: 0.25}
 
 measurements:
+  psi_reference:
+    - length_mm: "${y_reveal} - ${y_bottom}"
+      layers_mm:
+        WALL: ${wall_thick}
+        INSULATION: ${ins_thick_max}
+    - { length_mm: "${y_sash_end} - ${y_reveal}", u_value: 1.3 }
+    - { length_mm: "${y_top} - ${y_sash_end}", u_value: 1.1 }
   surface_metrics:
     - { name: "MinT_Wall",  type: min, boundary: internal, materials: [WALL, INSULATION, REVEAL_INS, CONCRETE, WOOD] }
     - { name: "MinT_Frame", type: min, boundary: internal, materials: [FRAME] }

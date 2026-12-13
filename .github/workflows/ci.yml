@@ -29,9 +29,9 @@ jobs:
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         
     - name: Build Solver
-      run: |
-        python build_solver.py
-        
+      run: python -m backend.solver.build_solver
+
     - name: Run Tests
-      run: |
-        pytest
+      env:
+        OMP_NUM_THREADS: "2"
+      run: python -m pytest --slow

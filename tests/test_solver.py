@@ -124,3 +124,31 @@ def test_solve_convergence(solver_lib):
     # Any check? Just ensure it ran without error
     assert final_temp is not None
     assert final_temp.shape == (rows, cols)
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (1, 6), (7, 1), (4, 5)])
+def test_sparse_matrix_matches_local_heat_balance(shape):
+    """Check all four neighbours including partial fixed edges and row ends."""
+    from backend.core.solver import build_sparse_system
+
+    rng = np.random.default_rng(42)
+    gh, gv, values = rng.uniform(0.01, 2, (3, *shape))
+    fixed = rng.integers(0, 2, shape, dtype=np.int32)
+    matrix, rhs = build_sparse_system(gh, gv, fixed, values)
+    expected = np.zeros(matrix.shape)
+    rows, cols = shape
+    for y, x in np.ndindex(shape):
+        i = y * cols + x
+        if fixed[y, x]:
+            expected[i, i] = 1
+            continue
+        for dy, dx, g in [(0, 1, gh), (0, -1, gh), (1, 0, gv), (-1, 0, gv)]:
+            v, u = y + dy, x + dx
+            if 0 <= v < rows and 0 <= u < cols:
+                link = g[min(y, v), min(x, u)]
+                expected[i, v * cols + u] = -link
+                expected[i, i] += link
+        if expected[i, i] == 0:
+            expected[i, i] = 1
+    np.testing.assert_allclose(matrix.toarray(), expected)
+    np.testing.assert_array_equal(rhs.reshape(shape), fixed * values)

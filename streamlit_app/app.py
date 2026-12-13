@@ -29,53 +29,26 @@ sys.path.append(os.getcwd())
 from backend.core.declarative_geometry import DeclarativeGeometry
 from backend.core.dxf_importer import DXFImporter
 from backend.core.simulation_engine import solve_scenario
-from backend.core.solver import get_solver_lib
-from backend.core.solver import get_solver_lib
+from backend.core.solver import SO_PATH
+from backend.solver.build_solver import build
 from backend.core.geometry_builder import generate_scenario, COLOR_MAP, scenario_to_canvas
 
 from streamlit_drawable_canvas import st_canvas
 from backend.core.mold_analysis import calculate_surface_humidity, plot_mold_risk_map
 from library.room_profile_registry import RoomProfileRegistry
 
-# ... (Previous imports)
-
-# Remove try-except, let it crash if missing
-# try:
-#     from streamlit_drawable_canvas import st_canvas
-# except ImportError:
-#     st_canvas = None
-
-# ... (Inside tab_builder)
-
-
-
-
-# --- Auto-Build for Cloud Deployment ---
-# --- Auto-Build for Cloud Deployment ---
-import subprocess
-solver_path = os.path.join("backend", "solver", "thermal_solver_core.so")
-if not os.path.exists(solver_path):
-    st.warning(f"Compiling Solver to {solver_path}...")
-    try:
-        subprocess.check_call(["python3", "backend/solver/build_solver.py"])
-        st.success("Solver compiled!")
-    except Exception as e:
-        st.error(f"Compilation failed: {e}")
-        st.stop()
-# ---------------------------------------
-# ---------------------------------------
-
 st.set_page_config(page_title="Thermal Bridge Simulator", layout="wide")
+
+# Cloud deployments may lack a compiled library. Only transient runs need it here.
+if not os.path.exists(SO_PATH):
+    try:
+        build()
+    except (OSError, SystemExit):
+        st.warning("The native solver could not be built. Only steady-state simulations are available.")
 
 st.title("Thermal Bridge Simulator")
 st.markdown("Calculate thermal bridges for window reveals using a hybrid Python/C++ solver.")
 
-# Sidebar removed - functionality moved to main area
-template = None # Placeholder so logic below doesn't break if referenced differently, 
-# though we are redefining it inside the tab. 
-# Better: Just define the display_names globally as before.
-
-# 1. Template Loader - Definitions
 scenario_files = glob.glob("scenarios/scenario_*.yaml") + glob.glob("scenarios/iso_*.yaml")
 scenario_files.sort()
 display_names = ["(New Empty)"] + [os.path.basename(f) for f in scenario_files]
@@ -152,7 +125,7 @@ with tab_studio:
         # Ensure index is valid
         if idx >= len(display_names): idx = 0
         
-        template = st.selectbox("Load Scenario", display_names, index=idx, key="template_selector", on_change=load_template)
+        st.selectbox("Load Scenario", display_names, index=idx, key="template_selector", on_change=load_template)
 
     # --- Three-Column Layout ---
     col_yaml, col_preview, col_inspector = st.columns([1.2, 1.5, 1.0])
@@ -234,6 +207,9 @@ with tab_studio:
                 # Prepare Material Legend Map
                 registry_map = {p.solver_id: p.name for p in MaterialRegistry.get().solver_id_map.values()}
                 registry_colors = {p.solver_id: p.color for p in MaterialRegistry.get().solver_id_map.values()}
+                for material in geom.local_materials.values():
+                    registry_map[material.solver_id] = material.id
+                    registry_colors[material.solver_id] = material.color
                 
                 defaults = {
                      MaterialID.AIR_EXT: "Air Ext",
@@ -465,7 +441,9 @@ with tab_studio:
                     cols = st.columns(3)
                     for i, (name, res) in enumerate(measurements.items()):
                         val = res.get('value')
-                        if val is None: continue
+                        if val is None:
+                            cols[i % 3].metric(name, "N/A")
+                            continue
                         
                         with cols[i % 3]:
                             label = name
@@ -486,8 +464,14 @@ with tab_studio:
                             
                             st.metric(label, value_str, delta=delta, delta_color="inverse")
                 
+                if results.get("l2d") is not None:
+                    st.caption(f"Interior heat flow {results['flux_int']:.3f} W/m · "
+                               f"L₂D {results['l2d']:.4f} W/(m·K)")
+                    if results.get("psi_value") is None:
+                        st.caption("Add measurements.psi_reference to calculate Ψ.")
+
                 # Store for report
-                simple_results = {k: v.get('value') for k, v in measurements.items()}
+                simple_results = {k: v["value"] for k, v in measurements.items() if v.get("value") is not None}
                 st.session_state['last_simulation_results'] = simple_results
                 # Store plot buffer for report
                 if 'plot_buffer' in results:

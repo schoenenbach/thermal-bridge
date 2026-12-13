@@ -102,15 +102,41 @@ def test_transient_solver_1d_diffusion():
         assert temp[1, i] >= temp[1, i+1] - 1e-9, "Temperature should be monotonic"
 
 def test_transient_conservation():
-    """
-    Test energy conservation in adiabatic box.
-    Initial block at 20C, surrounded by 0C. Total energy should be conserved?
-    Actually with fixed BCs energy is not conserved.
-    Adiabatic boundaries -> Total Energy should be constant.
-    """
-    # ... setup adiabatic box ...
-    # Skip for now, diffusion test is more important.
-    pass
+    """Insulated edge cells retain their energy, including on one-row grids."""
+    initial = np.array([[30., 10., 0.]])
+    capacity = np.array([[1., 2., 4.]])
+    gh = np.ones_like(initial)
+    gv = np.zeros_like(initial)
+    mask = np.zeros_like(initial, dtype=bool)
+
+    def advance(temp, steps):
+        return solve_transient(temp, temp, gh, gv, capacity, mask, initial,
+                               dt=0.25, steps=steps, tol=1e-10)
+
+    result = advance(initial, 3)
+    assert np.sum(result * capacity) == pytest.approx(50.0, abs=1e-8)
+    assert result[0, 0] < 30 and result[0, -1] > 0
+    single = advance(initial, 1)
+    assert not np.allclose(single, result)
+    np.testing.assert_allclose(advance(advance(single, 1), 1), result)
+    np.testing.assert_array_equal(initial, [[30., 10., 0.]])
+
+
+def test_native_sor_agrees_with_sparse_at_insulated_edges():
+    from backend.core.solver import solve
+
+    initial = np.zeros((4, 6))
+    mask = np.zeros_like(initial, dtype=bool)
+    mask[0, 0] = mask[-1, -1] = True
+    fixed = initial.copy()
+    fixed[-1, -1] = 20
+    gh = np.ones_like(initial)
+    gv = gh * 0.5
+    args = (initial, gh, gv, mask, fixed)
+    expected = solve(*args, verbose=False)
+    actual = solve(*args, backend="sor", omega=1.5, tol=1e-11, verbose=False)
+    np.testing.assert_allclose(actual, expected, atol=1e-8)
+
 
 if __name__ == "__main__":
     test_transient_solver_1d_diffusion()

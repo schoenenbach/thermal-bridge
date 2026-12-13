@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Project Overview
-This project is a thermal bridge simulation tool designed to calculate Psi-values and fRsi temperature factors for building components. It uses a finite difference method with a hybrid Python/C++ implementation for performance.
+This project is a thermal bridge simulation tool designed to calculate Psi-values and fRsi temperature factors for building components. It uses a cell-centred discretisation with a SciPy sparse solver for steady state and a C++ solver for transient or iterative calculations.
 
 ## Core Capabilities
 - **2D Heat Transfer:** Solves steady-state heat conduction equations.
@@ -11,40 +11,37 @@ This project is a thermal bridge simulation tool designed to calculate Psi-value
 - **Visualization:** Generates temperature vs. depth plots with isotherm contours.
 
 ## Key Files & Structure
-- `solver.py`: **[CRITICAL]** The core solver module. Handles C++ library loading, conductance calculation, solving loop, and result calculation. Single source of truth.
-- `simulation_engine.py`: Main entry point for running window reveal scenarios. Defines geometry configurations (`CalculationConfig`) and orchestrates the simulation.
-- `run_iso_tests.py`: Validation script. Runs ISO 10211 test cases to ensure solver correctness.
-- `config.py`: Central configuration for material properties (Lambda), boundary conditions (Temperatures, R-values), and `WindowConfig`.
-- `geometry.py`: Base classes (`GeometryBuilder`, `SketchGeometry`) and helper functions (`build_material_grid`).
-- `mesh.py`: Mesh generation logic (`UniformMesh`, `AdaptiveMesh`).
+- `backend/core/solver.py`: **[CRITICAL]** The core solver module. Handles C++ library loading, conductance calculation, solving loop, and result calculation. Single source of truth.
+- `backend/core/simulation_engine.py` runs the YAML scenarios and orchestrates the design and surface-temperature passes.
+- `backend/core/run_iso_tests.py`: Validation script. Runs ISO 10211 test cases to ensure solver correctness.
+- `backend/core/config.py`: Central configuration for material properties (Lambda), boundary conditions (Temperatures, R-values), and `WindowConfig`.
+- `backend/core/geometry.py`: Base classes (`GeometryBuilder`, `SketchGeometry`) and helper functions (`build_material_grid`).
+- `backend/core/mesh.py`: Mesh generation logic (`UniformMesh`, `AdaptiveMesh`).
 - `scenarios/`: Directory containing all YAML geometry definitions for simulation scenarios.
 - `streamlit_app/`: Streamlit-based UI for interactive simulation.
 
 ## Development & Usage
 
 ### Dependencies
-- Python 3.x
-- `numpy`
-- `matplotlib`
-- `ctypes` (Standard library)
-- `thermal_solver_core.so`: Compiled C++ shared library (must be present in root).
+- Python 3.10+ and the packages in `requirements.txt`
+- For transient simulations, the SOR solver and the full test suite, run `python3 -m backend.solver.build_solver` to build `backend/solver/thermal_solver_core.so` with g++ and OpenMP.
 
 ### Running Simulations
 ```bash
 # Run specific scenarios by index (1-based from --list)
-python3 simulation_engine.py --scenarios 1,5,7
+python3 -m backend.core.simulation_engine --scenarios 1,5,7
 
 # Run with uniform mesh (default is adaptive)
-python3 simulation_engine.py --scenarios 1 --use-uniform-mesh
+python3 -m backend.core.simulation_engine --scenarios 1 --use-uniform-mesh
 
 # List all available scenarios
-python3 simulation_engine.py --list
+python3 -m backend.core.simulation_engine --list
 
 # Run all window reveal scenarios (standard behavior)
-python3 simulation_engine.py --run-all
+python3 -m backend.core.simulation_engine --run-all
 
 # Run ISO 10211 validation tests
-python3 run_iso_tests.py all
+python3 -m backend.core.run_iso_tests all
 ```
 
 ### Plotting Features
@@ -55,7 +52,7 @@ python3 run_iso_tests.py all
 ### Extending the Project
 - **New Element Library:** Use `elements.py` to create geometries by composing simple building blocks.
   ```python
-  from elements import ElementBasedGeometry, add_wall, add_insulation
+  from backend.core.elements import ElementBasedGeometry, add_wall, add_insulation
   
   def build_my_scenario(sketch):
       add_wall(sketch, x=0, y=0, width=360, height=250)

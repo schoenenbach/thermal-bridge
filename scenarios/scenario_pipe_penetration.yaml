@@ -114,6 +114,16 @@ boundary_conditions:
   # Note: Pipe water at ~10°C will be handled as a material with fixed temp boundary
 
 measurements:
+  # Undisturbed floor over the same width, per metre of this 2D section.
+  psi_reference:
+    - length_mm: ${model_width}
+      layers_mm:
+        BRICK: ${t_vault}
+        SAND_FILL: ${t_sand}
+        CONCRETE: ${t_concrete_old}
+        PIR: ${t_pir}
+        SCREED_HEATING: ${t_screed}
+        WOOD_FLOOR: ${t_wood}
   surface_metrics:
     - {
         name: "MinT_Floor",

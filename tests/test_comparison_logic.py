@@ -54,11 +54,11 @@ def test_comparison_logic():
     
     # Run Reference
     print("Running Reference...")
-    res_ref = solve_scenario({"name": "TEST_REF", "file_suffix": "ref", "cfg": cfg_ref}, use_adaptive_mesh=False) # Uniform for speed + grid match
+    res_ref = solve_scenario({"name": "TEST_REF", "file_suffix": "ref", "cfg": cfg_ref}, use_adaptive_mesh=False, render_plot=False) # Uniform for speed + grid match
     
     # Run Proposed
     print("Running Proposed...")
-    res_prop = solve_scenario({"name": "TEST_PROP", "file_suffix": "prop", "cfg": cfg_prop}, use_adaptive_mesh=False)
+    res_prop = solve_scenario({"name": "TEST_PROP", "file_suffix": "prop", "cfg": cfg_prop}, use_adaptive_mesh=False, render_plot=False)
     
     # Check Results
     assert 'measurements' in res_ref

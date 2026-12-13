@@ -5,6 +5,10 @@ __pycache__/
 *.so
 results/
 result_*.png
+result_*.gif
+geometry_check_*.png
+geometry_iso_case_*.png
+test_case_*_result.png
 
 Testing_Plan/
 *.pdf

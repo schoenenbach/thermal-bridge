@@ -101,30 +101,14 @@ def _worker_run_scenario(args: Tuple[Dict[str, Any], str, float]) -> Dict[str, A
             "cfg": updated_config
         }
         
-        # We suppress print output or handle it? 
-        # Ideally, we should capture stdout/stderr to avoid spam, but multiprocessing handles this loosely.
-        
-        # solve_scenario returns dict with 'measurements'
-        results_full = solve_scenario(scenario_def, use_adaptive_mesh=True)
-        
-        # Extract Psi
-        psi_value = None
-        measurements = results_full.get("measurements", {})
-        if "Psi" in measurements:
-            psi_value = measurements["Psi"].get("value")
-        # Fallback to looking for "psi_value" derived
-        elif "psi_value" in measurements:
-            psi_value = measurements["psi_value"].get("value")
-            
-        frsi_value = None
-        if "fRsi" in measurements:
-            frsi_value = measurements["fRsi"].get("value")
-
+        result = solve_scenario(scenario_def, use_adaptive_mesh=True, render_plot=False)
+        measurements = result.get("measurements", {})
+        psi = measurements.get("Psi", measurements.get("psi_value", {}))
         return {
             "value": value,
-            "psi_value": psi_value,
-            "fRsi": frsi_value,
-            "error": None
+            "psi_value": result.get("psi_value", psi.get("value")),
+            "fRsi": result.get("frsi_factor", measurements.get("fRsi", {}).get("value")),
+            "error": None,
         }
     except Exception as e:
         return {"value": value, "error": str(e)}
@@ -158,7 +142,7 @@ class BatchSimulator:
         tasks = [(self.base_config, param_path, val) for val in values]
         
         # Run in parallel
-        cpu_count = max(1, multiprocessing.cpu_count() - 1)
+        cpu_count = min(len(tasks), max(1, multiprocessing.cpu_count() - 1))
         
         results = []
         with multiprocessing.Pool(processes=cpu_count) as pool:

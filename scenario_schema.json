@@ -3,6 +3,19 @@
     "BoundaryConditions": {
       "description": "Boundary conditions for the simulation.",
       "properties": {
+        "room_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Room profile ID (e.g., 'living_room', 'bathroom'). Auto-populates convective BCs.",
+          "title": "Room Type"
+        },
         "dirichlet": {
           "additionalProperties": {
             "type": "number"
@@ -47,6 +60,50 @@
         }
       },
       "title": "BoundaryConditions",
+      "type": "object"
+    },
+    "BoundaryFlux": {
+      "description": "Heat flow from one convective boundary into the domain in W/m.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "boundary": {
+          "enum": [
+            "bottom",
+            "top",
+            "left",
+            "right",
+            "internal",
+            "external"
+          ],
+          "title": "Boundary",
+          "type": "string"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected"
+        },
+        "tolerance": {
+          "default": 0.5,
+          "title": "Tolerance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "boundary"
+      ],
+      "title": "BoundaryFlux",
       "type": "object"
     },
     "CanvasConfig": {
@@ -267,6 +324,20 @@
           "title": "Surface Metrics",
           "type": "array"
         },
+        "boundary_flux": {
+          "items": {
+            "$ref": "#/$defs/BoundaryFlux"
+          },
+          "title": "Boundary Flux",
+          "type": "array"
+        },
+        "psi_reference": {
+          "items": {
+            "$ref": "#/$defs/PsiReference"
+          },
+          "title": "Psi Reference",
+          "type": "array"
+        },
         "derived": {
           "items": {
             "$ref": "#/$defs/DerivedMetric"
@@ -317,6 +388,63 @@
         "y"
       ],
       "title": "PointProbe",
+      "type": "object"
+    },
+    "PsiReference": {
+      "additionalProperties": false,
+      "description": "One projected section with a specified U-value or material layer thicknesses.",
+      "properties": {
+        "length_mm": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "pattern": "\\$\\{\\w+\\}",
+              "type": "string"
+            }
+          ],
+          "title": "Length Mm"
+        },
+        "u_value": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "pattern": "\\$\\{\\w+\\}",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "U Value"
+        },
+        "layers_mm": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "pattern": "\\$\\{\\w+\\}",
+                "type": "string"
+              }
+            ]
+          },
+          "title": "Layers Mm",
+          "type": "object"
+        }
+      },
+      "required": [
+        "length_mm"
+      ],
+      "title": "PsiReference",
       "type": "object"
     },
     "RefinementZoneDef": {
@@ -460,7 +588,7 @@
       "type": "object"
     }
   },
-  "description": "Root scenario definition.\n\nA scenario defines a complete thermal simulation including geometry,\nmaterials, boundary conditions, and measurement specifications.",
+  "description": "Configuration schema for thermal bridge simulations. Defines geometry, materials, boundary conditions, and measurement specifications.",
   "properties": {
     "schema_version": {
       "default": "1.0",
@@ -570,6 +698,7 @@
     "canvas",
     "elements"
   ],
-  "title": "Scenario",
-  "type": "object"
+  "title": "Thermal Bridge Scenario",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

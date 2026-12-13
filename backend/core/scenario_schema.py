@@ -280,10 +280,40 @@ class DerivedMetric(BaseModel):
     formula: str = Field(..., description="Formula name: 'psi_value', 'frsi', etc.")
 
 
+ReferenceNumber = Union[
+    Annotated[float, Field(gt=0, allow_inf_nan=False)],
+    Annotated[str, Field(pattern=r"\$\{\w+\}")],
+]
+
+
+class PsiReference(BaseModel):
+    """One projected section with a specified U-value or material layer thicknesses."""
+    model_config = ConfigDict(extra="forbid")
+    length_mm: ReferenceNumber
+    u_value: Optional[ReferenceNumber] = None
+    layers_mm: Dict[str, ReferenceNumber] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_assembly(self):
+        if (self.u_value is not None) == bool(self.layers_mm):
+            raise ValueError("Specify either u_value or nonempty layers_mm for each Ψ reference")
+        return self
+
+
+class BoundaryFlux(BaseModel):
+    """Heat flow from one convective boundary into the domain in W/m."""
+    name: str
+    boundary: Literal["bottom", "top", "left", "right", "internal", "external"]
+    expected: Optional[float] = None
+    tolerance: float = 0.5
+
+
 class MeasurementsConfig(BaseModel):
     """Configuration for measurements to extract from simulation."""
     point_probes: List[PointProbe] = Field(default_factory=list)
     surface_metrics: List[SurfaceMetric] = Field(default_factory=list)
+    boundary_flux: List[BoundaryFlux] = Field(default_factory=list)
+    psi_reference: List[PsiReference] = Field(default_factory=list)
     derived: List[DerivedMetric] = Field(default_factory=list)
 
 

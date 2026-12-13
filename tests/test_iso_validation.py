@@ -15,15 +15,9 @@
 
 import pytest
 import numpy as np
-import math
 from backend.core.geometry import build_material_grid
-from backend.core.mesh import AdaptiveMesh, UniformMesh
-from backend.core.solver import (
-    solve,
-    calculate_conductances, 
-    calculate_conductances_uniform,
-    get_solver_lib
-)
+from backend.core.mesh import AdaptiveMesh
+from backend.core.solver import solve, calculate_conductances
 
 def probe_temperature(temp_grid, x_mm, y_mm, mesh):
     """
@@ -40,7 +34,7 @@ def probe_temperature(temp_grid, x_mm, y_mm, mesh):
     return temp_grid[iy, ix]
 
 @pytest.mark.slow
-def test_iso_case_1_checkpoint(iso_case_1_geometry, solver_lib):
+def test_iso_case_1_checkpoint(iso_case_1_geometry):
     """
     ISO 10211 Case 1: Half Column
     Check temperature at (150, 300)mm is 5.25°C ± 0.1K
@@ -88,7 +82,7 @@ def test_iso_case_1_checkpoint(iso_case_1_geometry, solver_lib):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("use_adaptive", [False, True])
-def test_iso_case_2_checkpoint(iso_case_2_data, solver_lib, use_adaptive):
+def test_iso_case_2_checkpoint(iso_case_2_data, use_adaptive):
     """
     ISO 10211 Case 2: Multi-Material Bridge
     This test verifies temperatures at points A-I and heat flux using the full simulation engine.
@@ -104,48 +98,11 @@ def test_iso_case_2_checkpoint(iso_case_2_data, solver_lib, use_adaptive):
         "cfg": iso_case_2_data
     }
     
-    # Use UniformMesh to match the strict ISO grid requirements (0.25mm)
-    # AdaptiveMesh might be faster but needs validation of precision first.
-    result = solve_scenario(scenario_def, use_adaptive_mesh=use_adaptive)
-    
-    # Verification
-    measurements = result['measurements']
-    errors = []
-    
-    print("\\nISO Case 2 Results (Engine):")
-    print(f"{'Point':<5} {'Value':<8} {'Expected':<8} {'Diff':<8} {'Result'}")
-    print("-" * 50)
-    
-    # Check Point Probes
-    for name, res in measurements.items():
-        if 'value' not in res: continue 
-        # Skip flux/surface metrics in this loop, just points A-I
-        if len(name) > 1 and name != "Interior Heat Flux": continue 
-        
-        val = res['value']
-        exp = res.get('expected')
-        diff = res.get('diff', 0.0)
-        passed = res.get('passed', False)
-        status = "PASS" if passed else "FAIL"
-        
-        if exp is not None:
-             print(f"{name:<5} {val:<8.3f} {exp:<8.1f} {diff:<8.3f} {status}")
-             if not passed:
-                 errors.append(f"Point {name} failed: got {val:.3f}, expected {exp}")
-    
-    # Check Flux
-    flux_res = measurements.get('Interior Heat Flux')
-    if flux_res:
-        val = flux_res['value']
-        exp = flux_res['expected']
-        diff = flux_res['diff']
-        passed = flux_res['passed']
-        status = "PASS" if passed else "FAIL"
-        print(f"Flux : {val:<8.3f} {exp:<8.1f} {diff:<8.3f} {status}")
-        
-        if not passed:
-             errors.append(f"Flux failed: got {val:.3f}, expected {exp}")
-    
-    if errors:
-        pytest.fail("\\n".join(errors))
-
+    result = solve_scenario(scenario_def, use_adaptive_mesh=use_adaptive, render_plot=False)
+    measurements = result["measurements"]
+    for name in [*"ABCDEFGHI", "Interior Heat Flux"]:
+        reading = measurements[name]
+        assert reading["passed"], f"{name}: {reading}"
+    assert result["flux_int"] == pytest.approx(measurements["Interior Heat Flux"]["value"])
+    assert result["flux_int"] + result["flux_ext"] == pytest.approx(0, abs=1e-6)
+    assert result["psi_value"] is None

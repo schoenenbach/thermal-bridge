@@ -94,6 +94,9 @@ class SimulationMetrics(BaseModel):
     temp_min: Optional[float] = None
     temp_max: Optional[float] = None
     heat_flux_interior: Optional[float] = None
+    heat_flux_exterior: Optional[float] = None
+    l2d: Optional[float] = None
+    reference_conductance: Optional[float] = None
     solver_iterations: Optional[int] = None
     computation_time_ms: Optional[float] = None
 

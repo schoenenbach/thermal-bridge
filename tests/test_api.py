@@ -188,3 +188,39 @@ class TestSimulationAPI:
             assert "temp_max" in t_data
             assert isinstance(t_data["data"], list)
             assert len(t_data["data"]) > 0
+
+
+def test_api_keeps_heat_balance_and_skips_unrequested_plots(tmp_path, monkeypatch):
+    import yaml
+
+    with open("scenarios/scenario_1.yaml") as source:
+        cfg = yaml.safe_load(source)
+    monkeypatch.chdir(tmp_path)
+    response = client.post("/api/simulation/run", json={"scenario": cfg}).json()
+    assert response["success"]
+    metrics = response["metrics"]
+    assert metrics["heat_flux_interior"] == pytest.approx(-metrics["heat_flux_exterior"])
+    assert metrics["psi_value"] == pytest.approx(metrics["l2d"] - metrics["reference_conductance"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_optimization_keeps_variable_values_and_handles_missing_psi(monkeypatch):
+    import pandas as pd
+    from backend.core.batch_simulator import BatchSimulator
+
+    def sweep(self, param_path, start, end, step):
+        assert param_path == "variables.width"
+        return pd.DataFrame([
+            {"value": start, "psi_value": 0.12, "fRsi": 0.8},
+            {"value": end, "error": "invalid configuration"},
+        ])
+
+    monkeypatch.setattr(BatchSimulator, "run_sweep", sweep)
+    response = client.post("/api/simulation/optimize", json={
+        "scenario": {}, "variable": "variables.width", "start": 10, "end": 20, "step": 10,
+    }).json()
+    assert response["success"]
+    assert response["optimal_value"] == 10
+    assert response["points"][0]["frsi_factor"] == pytest.approx(0.8)
+    assert response["points"][1]["psi_value"] is None
+    assert not response["points"][1]["success"]

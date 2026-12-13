@@ -1,59 +1,87 @@
 # Thermal Bridge Simulation (Fensterlaibung)
 
-A high-performance, hybrid Python/C++ Finite Element Method (FEM) solver for calculating 2D thermal bridges, specifically tailored for window reveal details. This tool is verified against **ISO 10211** standards and supports declarative geometry definitions via YAML.
-
-## Features
-
--   **Dual Solver Backend**: Direct sparse solver (scipy) by default for fast steady-state results; C++ SOR solver (OpenMP parallelized) for transient simulations.
--   **Declarative Geometries**: Define simulation scenarios using simple **YAML** files. No Python coding required for new geometries.
-    -   Support for Points, Polygons, and parametric Variables.
-    -   Built-in macros for Walls, Insulation, Window Frames, and Shutter Rails.
--   **Adaptive & Graded Meshing**: Automatically refines the grid in critical areas and uses **geometric grading** to expand cell sizes away from details, significantly reducing simulation time while maintaining ISO accuracy.
--   **ISO 10211 Verified**: Validated against **Test Cases 1 and 2** from the DIN EN ISO 10211 standard with high precision (**<1% deviation**).
--   **Transient Simulation**: Calculate time-dependent thermal behavior (e.g., heating curves, thermal inertia) and generate animated results.
--   **Visual Output**: Generates temperature maps (with isotherms) and concise result summaries (Psi-values, fRsi factors).
--   **Web App**: Interactive Interface using Streamlit for easy sharing and parameter exploration.
+This project models heat conduction through 2D sections of window reveals,
+walls, corners and floors. It computes a cell-centred temperature field,
+signed heat flows, linear thermal transmittance (Ψ) and the interior surface
+temperature factor (fRsi). The supplied models are examples. Review their
+geometry, material data, boundary conditions and reference lengths before
+using a result for a building detail.
 
 ## Installation
 
-### Prerequisites
--   **Linux** (Tested on Ubuntu/Debian)
--   **Python 3.10+**
--   **G++** (or compatible C++ compiler)
--   Python dependencies: `numpy`, `matplotlib`, `pyyaml`, `scipy`, `shapely`, `pytest`
+From the repository root on Linux, use Python 3.10 or later. The default
+steady-state solver uses SciPy. Transient calculations, the optional iterative
+solver and the full test suite also need a C++ compiler with OpenMP.
 
-### Setup
-1.  Clone the repository.
-2.  Install Python dependencies:
-    ```bash
-    pip install -r requirements.txt
-    ```
-3.  Compile the C++ solver core:
-    ```bash
-    python3 build_solver.py
-    ```
-    This will generate `thermal_solver_core.so` in the project directory.
-
-## Usage
-
-### Running Standard Scenarios
-The project comes with a set of pre-defined scenarios in the `scenarios/` directory (Scenario 1-12).
-
-To run all scenarios using the **Adaptive Mesh** (recommended):
 ```bash
-python3 simulation_engine.py --run-all
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m backend.solver.build_solver
 ```
 
-To run specific scenarios (e.g., Scenario 1 and 5):
+The build produces `backend/solver/thermal_solver_core.so`. The system
+packages for the web app and PDF reports are listed in `packages.txt`.
+
+## Running simulations
+
 ```bash
-python3 simulation_engine.py --scenarios 1 5
+# List scenario indices and run two window details
+python -m backend.core.simulation_engine --list
+python -m backend.core.simulation_engine --scenarios 1,5
+
+# Compute all summaries without producing images
+python -m backend.core.simulation_engine --run-all --no-plots
+
+# Select a single file by name, independently of list order
+python -m backend.core.simulation_engine --scenario-file scenarios/scenario_1.yaml --use-uniform-mesh
 ```
 
-### Running Custom Scenarios
-You can run any custom YAML geometry file:
-```bash
-python3 simulation_engine.py --scenario-file scenarios/my_custom_geometry.yaml
+Indices are 1-based positions in the current list. Use `--scenario-file` for
+a reproducible selection when adding variants. Adaptive meshing is the default.
+Plots are written to the working directory unless `--no-plots` is set.
+
+## Reading the results
+
+The design pass sums heat leaving each air region in W/m. A positive interior
+flow means the room loses heat. For two air temperatures and no other heat
+sources, the two signed flows should sum to zero. The coupling coefficient
+L₂D is the interior flow divided by the indoor–outdoor temperature difference.
+
+**Ψ** is L₂D minus the sum of each reference U-value times its projected
+length in metres. The solver returns `None` (JSON `null`) when a reference
+is missing or when the temperature difference is zero. To migrate a custom
+scenario, add `measurements.psi_reference`. Each section uses either a U-value
+in W/(m²·K), including the films, or a mapping of scenario materials to layer
+thicknesses in mm. The latter uses the design surface resistances and the
+conductivities declared under `materials`.
+
+```yaml
+measurements:
+  psi_reference:
+    - length_mm: 250
+      layers_mm: { WALL: 360, INSULATION: 200 }
+    - { length_mm: 130, u_value: 1.3 }
+    - { length_mm: 120, u_value: 1.1 }
+  surface_metrics:
+    - { name: MinT_Wall, type: min, boundary: internal, materials: [WALL] }
+  derived:
+    - { name: Psi, formula: psi_value }
+    - { name: fRsi, formula: frsi }
 ```
+
+Scenarios 1–9 use the projected wall, frame including the sash, and exposed
+glazing lengths. The pipe example compares a 2D section to the undisturbed
+floor of the same width. Its Ψ is a per-metre result and cannot describe
+the total heat loss of a single 3D penetration.
+
+**fRsi** uses (minimum interior surface temperature − outdoor temperature)
+divided by (indoor temperature − outdoor temperature). When requested, the
+second pass uses `internal_check.R` (default 0.25 m²·K/W). Interior minima
+named `MinT*` select the assessed surfaces. If none have that prefix, all
+interior minima are used. A missing surface yields an unavailable result.
+The plotted field comes from this pass when present. Point probes and heat
+flows always refer to the design pass.
 
 ### Importing DXF/CAD
 The application supports importing 2D geometry from **DXF** files. It extracts geometry from:
@@ -75,13 +103,13 @@ The application supports importing 2D geometry from **DXF** files. It extracts g
 ### Debugging Geometries
 To check your geometry definitions without running the full thermal simulation, use the `--geometries-only` flag. This will generate material map images (`geometry_check_*.png`) for visual inspection.
 ```bash
-python3 simulation_engine.py --geometries-only
+python -m backend.core.simulation_engine --scenarios 1 --geometries-only
 ```
 
 ### Running the Web Interface
 To start the interactive web application:
 ```bash
-streamlit run app.py
+python -m streamlit run streamlit_app/app.py
 ```
 Open `http://localhost:8501` in your browser.
 
@@ -109,53 +137,47 @@ docker run -p 8501:8501 thermal-sim
 ### Running ISO Verification Tests
 To verify the solver accuracy against ISO 10211:
 ```bash
-python3 run_iso_tests.py all
+python -m backend.core.run_iso_tests all
+python -m backend.core.run_iso_tests all --mesh uniform
 ```
-This runs Test Case 1 and Test Case 2 and outputs the deviation from reference values.
+The runner compares one temperature in Case 1 and nine temperatures and heat flow in Case 2. These checks cover the supplied benchmarks. Separate regression tests exercise Ψ, mirrored geometry and energy conservation.
 
 ### Running Unit Tests
-To run the project's test suite (using pytest):
+Include the numerical integration tests by enabling `--slow`.
+
 ```bash
-pytest
+python -m pytest --slow
 ```
 
 ## Configuration (YAML)
 
 Geometries are defined in `.yaml` files. See `scenarios/scenario_1.yaml` for a simple example or `scenarios/scenario_5.yaml` for a complex parametric example.
 
-### Structure
+### A wall with a known solution
+
+This example uses 100 mm of material between indoor and outdoor air. The 1D
+reference has the same resistance and height, so Ψ should be close to zero.
+
 ```yaml
-name: "My Scenario"
-description: "Description..."
-
-# Define reusable variables (parametric design)
-variables:
-  wall_thick: 360.0
-  ins_thick: 200.0
-
-# Simulation Canvas
+name: Homogeneous wall
+materials:
+  - { id: WALL, lambda: 0.5 }
 canvas:
-  bounds: [0, 500, 0, 500] # x_min, x_max, y_min, y_max
-  grid: 2.5 # Base grid size in mm
-
-# Named Points (optional, useful for complex polygons)
-points:
-  P1: [0.0, 0.0]
-  P2: ["${wall_thick}", 0.0]
-
-# Geometry Elements
+  bounds: [0, 120, 0, 60]
+  grid: 2
 elements:
   - type: rect
-    material: WALL # See config.py for material IDs
-    params:
-      x: 0
-      y: 0
-      width: ${wall_thick}
-      height: 500
-
-  - type: insulation_tapered
-    material: INSULATION
-    params: ...
+    material: AIR_INT
+    params: { x: 0, y: 0, width: 10, height: 60 }
+  - type: rect
+    material: WALL
+    params: { x: 10, y: 0, width: 100, height: 60 }
+  # Unfilled cells on the right are outdoor air.
+measurements:
+  psi_reference:
+    - { length_mm: 60, layers_mm: { WALL: 100 } }
+  derived:
+    - { name: Psi, formula: psi_value }
 ```
 
 ### Supported Element Types
@@ -166,7 +188,7 @@ elements:
 -   `insulation_tapered`: Macro for external insulation with a tapered top edge.
 
 ## Boundary Conditions
-By default, the simulation uses standard ISO conditions:
+The window examples use the following defaults.
 -   **Interior**: 20.0 °C (Rsi = 0.13 m²K/W)
 -   **Exterior**: -5.0 °C (Rse = 0.04 m²K/W)
 -   **Condensation Check**: Rsi = 0.25 m²K/W (used in a second pass for fRsi calculation).
@@ -180,9 +202,7 @@ boundary_conditions:
     internal: { T: 22.0, R: 0.13 }
     external: { T: -10.0, R: 0.04 }
     
-    # Optional: Assign specific boundary sides (top, bottom, left, right)
-    # This is helpful for ISO test cases or vertical/horizontal gradients.
-    bottom: { T: 20.0, R: 0.11 } 
+    internal_check: { R: 0.25 }
     
   # Boundaries with no heat flow
   adiabatic:
@@ -208,26 +228,29 @@ Instead of manually specifying temperatures, you can select a **Room Type** from
 Values follow **DIN 4108-2** and **EN ISO 13788**. Humidity classes (1-5) are per ISO 13788 Table 2.
 
 
-## Project Structure
+## Project structure
 
--   `simulation_engine.py`: Main entry point for running window simulations.
--   `declarative_geometry.py`: Loader that parses YAML files into geometry objects.
--   `thermal_solver_core.cpp`: C++ implementation of the Finite Difference solver.
--   `solver.py`: Python wrapper for the C++ library.
--   `scenarios/`: Directory containing all YAML geometry definitions.
--   `run_iso_tests.py`: ISO 10211 verification runner.
--   `geometry.py`: Core geometry classes (SketchGeometry, PolygonShape).
--   `elements.py`: Library of geometry macros (Walls, Insulation, Windows, etc.).
--   `mesh.py`: Adaptive and Uniform meshing logic.
--   `config.py`: Material properties and simulation constants.
--   `tests/`: Unit and integration tests.
--   `streamlit_app/`: Streamlit-based interactive UI.
+- `backend/core/simulation_engine.py` runs the scenarios and assembles measurements.
+- `backend/core/solver.py` calculates conductances, solves the field and integrates heat flow.
+- `backend/core/boundary.py` handles surface films and padded convective boundaries.
+- `backend/core/declarative_geometry.py`, `geometry.py`, `elements.py` and `mesh.py` create the material grid.
+- `backend/solver/` contains the C++ kernels and build script.
+- `scenarios/` and `library/` contain YAML models and material data.
+- `tests/` includes the numerical, API and integration tests.
 
-## trial js frontend/backend
+## React interface
 
-uvicorn backend.app.main:app --reload --port 8000
+Run the API from the repository root in one terminal and the frontend in a second.
 
-npm run dev in frontend folder
+```bash
+python -m uvicorn backend.app.main:app --reload --port 8000
+```
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
 
 ## License
 

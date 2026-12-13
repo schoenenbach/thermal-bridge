@@ -21,7 +21,7 @@ ISO 10211 Test Runner
 Uses the unified geometry/mesh/solver module structure for clean, reusable code.
 
 Usage:
-    python3 run_iso_tests.py [1|2|all]
+    python3 -m backend.core.run_iso_tests [1|2|all]
 """
 
 import yaml
@@ -34,30 +34,11 @@ from backend.core.geometry import build_material_grid
 from backend.core.mesh import UniformMesh, AdaptiveMesh
 from backend.core.declarative_geometry import DeclarativeGeometry
 from backend.core.solver import (
-    get_solver_lib,
+    calculate_conductances,
     solve,
     plot_temperature_map,
     plot_geometry
 )
-
-def calculate_conductances(cond, dx_in, dy_in):
-    """Wrapper for conductance calculation using updated solver logic."""
-    ny, nx = cond.shape
-    
-    if np.isscalar(dx_in) or np.ndim(dx_in) == 0:
-        dx_array = np.full(nx, float(dx_in))
-    else:
-        dx_array = np.array(dx_in, dtype=float)
-        
-    if np.isscalar(dy_in) or np.ndim(dy_in) == 0:
-        dy_array = np.full(ny, float(dy_in))
-    else:
-        dy_array = np.array(dy_in, dtype=float)
-    
-    # Use the robust general calculator
-    from backend.core.solver import calculate_conductances as calc_general
-    return calc_general(cond, dx_array, dy_array)
-
 
 def run_case_1(use_adaptive=False):
     """Run ISO 10211 Test Case 1 using new geometry structure."""
@@ -461,8 +442,6 @@ if __name__ == "__main__":
             
         sys.exit(0)
     
-    # Initialize solver (lazy loading handled by get_solver_lib)
-    get_solver_lib()
     
     results = {}
     
