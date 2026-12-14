@@ -41,6 +41,68 @@ Indices are 1-based positions in the current list. Use `--scenario-file` for
 a reproducible selection when adding variants. Adaptive meshing is the default.
 Plots are written to the working directory unless `--no-plots` is set.
 
+## Comparing details from a description
+
+A useful request in chat is “Start with Scenario 5, keep the 360 mm wall and
+150 mm frame setback, and compare 0 to 40 mm of reveal insulation in 10 mm
+steps. Show heat loss and where the indoor surface is coldest.” Specify which
+dimensions stay fixed, the materials, and the indoor and outdoor conditions
+if they differ from the example. The comparison can be reproduced locally
+with one command.
+
+```bash
+python -m backend.scripts.compare scenarios/scenario_5.yaml \
+  --vary reveal_ins_mm=0,10,20,30,40 --target-frsi 0.70 --out results/reveal_comparison
+```
+
+Open `results/reveal_comparison/index.html` in a browser. Select any row
+to see its cross-section, temperature field and individual surface readings.
+Hover over a region for its material and conductivity. The circle marks one
+midpoint of the coldest assessed face on the mesh. Coordinates are in mm
+from the model origin. When several faces tie, one is shown.
+
+The report works offline and embeds the CSV and each case's editable YAML.
+Use **Save case YAML** to rerun a variant with `--scenario-file`. Select the
+same mesh mode when rerunning. The output folder also contains
+`summary.csv` with full precision values. Running again in that folder
+replaces the report and CSV. Source scenarios stay unchanged.
+
+```bash
+# Compare independent files, with the first file as the reference
+python -m backend.scripts.compare scenarios/scenario_1.yaml scenarios/scenario_3.yaml \
+  scenarios/scenario_5.yaml --out results/window_comparison
+
+# Compare frame positions and reveal insulation together
+python -m backend.scripts.compare scenarios/scenario_5.yaml \
+  --vary win_pos=150,100,50 --vary reveal_ins_mm=30,40 \
+  --target-frsi 0.70 --out results/frame_setback_comparison
+
+# Test every combination at two grid spacings, omitting graphics
+python -m backend.scripts.compare scenarios/scenario_5.yaml \
+  --vary grid_size=2.5,1.25 --vary reveal_ins_mm=0,10,20,30,40 \
+  --no-plots --target-frsi 0.70 --out results/reveal_mesh_check
+```
+
+- The **first case** is the reference for all differences. Compare like
+  sections, air temperatures, surface resistances and assessed materials.
+  The optional margin is fRsi minus your chosen study target.
+  At 20 °C indoors and −5 °C outdoors a target of 0.70 corresponds to
+  12.5 °C. The dashed 12.6 °C isotherm is a separate, fixed plot reference.
+- Scenario 5 links `wall_thick`, `win_pos` (setback from the exterior masonry
+  face), `reveal_ins_mm` and the facade taper to the geometry. The window,
+  indoor air and shutter rails move together. The reveal stays at its finished
+  height as the insulation thickness changes. All these dimensions are in mm.
+- `--vary` accepts numeric variables or existing numeric paths such as
+  `boundary_conditions.convective.external.T=-5,-10`. Repeating it forms
+  every combination in the supplied order. Optional `variable_info` entries
+  provide display labels, units and inclusive bounds evaluated after substitution.
+- The comparison checks for disconnected input controls, unknown materials
+  and elements, and indoor air touching outdoor air across a grid face.
+  Check the drawing for clipped or overlapping parts as well. A geometry
+  change can still be smaller than the mesh resolution.
+- The comparison runs steady-state models. Use `--use-uniform-mesh` for
+  uniform spacing. Missing measurements appear as dashes and empty CSV cells.
+
 ## Reading the results
 
 The design pass sums heat leaving each air region in W/m. A positive interior

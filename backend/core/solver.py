@@ -517,13 +517,20 @@ def heat_flow_from_mask(temp: np.ndarray, Gh: np.ndarray, Gv: np.ndarray,
     return float(total)
 
 
-def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistance):
+def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistance,
+                         *, origin_mm=None):
     """Return solid-face temperatures, material IDs and face lengths in metres.
 
     Use the actual solved link heat flow to recover the temperature drop
     across the air film. A corner cell can contribute two different faces.
+    With a grid origin, also return the x and y midpoints of those faces
+    in model coordinates (mm), in exactly the same order as the readings.
     """
     temperatures, materials, lengths = [], [], []
+    if origin_mm is not None:
+        x_edges = origin_mm[0] + np.r_[0., np.cumsum(dx_m * 1000)]
+        y_edges = origin_mm[1] + np.r_[0., np.cumsum(dy_m * 1000)]
+        xs, ys = [], []
     for side in ("left", "right", "down", "up"):
         y, x = get_interface_mask(grid_map, air_mask, side)
         if side in ("left", "right"):
@@ -540,7 +547,17 @@ def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistanc
         temperatures.append(temp[air] - q * resistance / area)
         materials.append(grid_map[solid])
         lengths.append(area)
-    return np.concatenate(temperatures), np.concatenate(materials), np.concatenate(lengths)
+        if origin_mm is not None:
+            if side in ("left", "right"):
+                xs.append(x_edges[x + 1])
+                ys.append((y_edges[y] + y_edges[y + 1]) / 2)
+            else:
+                xs.append((x_edges[x] + x_edges[x + 1]) / 2)
+                ys.append(y_edges[y + 1])
+    values = np.concatenate(temperatures), np.concatenate(materials), np.concatenate(lengths)
+    if origin_mm is None:
+        return values
+    return (*values, np.concatenate(xs), np.concatenate(ys))
 
 
 def reference_conductance(components, conductivities, rsi, rse):
@@ -598,7 +615,8 @@ def plot_temperature_map(temp_grid: np.ndarray,
                          wall_thick_mm: Optional[float] = None,
                          grid_size_mm: Optional[float] = None,
                          x_coords: Optional[np.ndarray] = None,
-                         y_coords: Optional[np.ndarray] = None):
+                         y_coords: Optional[np.ndarray] = None,
+                         cold_spot: Optional[Dict] = None):
     """
     Plot temperature distribution with isotherm contour lines.
     Supports both uniform (imshow) and adaptive (pcolormesh) grids.
@@ -624,6 +642,7 @@ def plot_temperature_map(temp_grid: np.ndarray,
         im = plt.imshow(temp_grid, cmap='jet', origin='lower',
                         extent=[x_min, x_min + width_mm, y_min, y_min + height_mm])
                         
+    plt.gca().set_aspect('equal', adjustable='box')
     plt.colorbar(im, label='Temperature [°C]')
     
     # Add isotherms
@@ -631,6 +650,12 @@ def plot_temperature_map(temp_grid: np.ndarray,
     max_t = np.max(temp_grid)
     step = 2.0
     
+    # Reserve label space in display units so close isotherms do not overlap.
+    # The dashed line gets first choice, including on a finely graded mesh.
+    ax = plt.gca()
+    ax.apply_aspect()
+    occupied = []
+
     def add_boundary_labels(cs):
         for level, segments in zip(cs.levels, cs.allsegs):
             for vertices in segments:
@@ -643,6 +668,10 @@ def plot_temperature_map(temp_grid: np.ndarray,
                         offset, ha, va = (4, 0), "left", "center"
                     else:
                         continue
+                    px, py = ax.transData.transform((x, y)) / ax.figure.dpi
+                    if any(abs(px - a) < 0.47 and abs(py - b) < 0.20 for a, b in occupied):
+                        continue
+                    occupied.append((px, py))
                     plt.annotate(f"{level:.1f}°C", (x, y), xytext=offset,
                                  textcoords="offset points", fontsize=7,
                                  ha=ha, va=va, alpha=0.9, clip_on=True,
@@ -665,25 +694,28 @@ def plot_temperature_map(temp_grid: np.ndarray,
                 yc = np.linspace(0, height_mm, temp_grid.shape[0])
                 X_cen, Y_cen = np.meshgrid(xc, yc)
 
-            # 1. Plot regular isotherms
-            if len(levels) > 0:
-                CS = plt.contour(X_cen, Y_cen, temp_grid, levels=levels, 
-                                 colors='black', linewidths=0.5, alpha=0.6, linestyles='solid')
-                add_boundary_labels(CS)
-            
-            # 2. Plot critical 12.6 isotherm
             if min_t < 12.6 < max_t:
-                CS126 = plt.contour(X_cen, Y_cen, temp_grid, levels=[12.6], 
-                                    colors='black', linewidths=0.8, alpha=0.8, linestyles='dashed')
-                add_boundary_labels(CS126)
+                critical = plt.contour(X_cen, Y_cen, temp_grid, levels=[12.6],
+                                       colors='black', linewidths=0.8, alpha=0.8, linestyles='dashed')
+                add_boundary_labels(critical)
+
+            if len(levels) > 0:
+                regular = plt.contour(X_cen, Y_cen, temp_grid, levels=levels,
+                                      colors='black', linewidths=0.5, alpha=0.6, linestyles='solid')
+                add_boundary_labels(regular)
     
     # Title
     full_title = title
     extras = []
     if wall_thick_mm is not None:
-        extras.append(f"Thick: {wall_thick_mm}mm")
+        extras.append(f"Wall {wall_thick_mm:g} mm")
     if grid_size_mm is not None:
-        extras.append(f"Grid: {grid_size_mm}mm")
+        extras.append(f"Grid {grid_size_mm:g} mm")
+    if cold_spot:
+        plt.plot(cold_spot["x_mm"], cold_spot["y_mm"], "o", markersize=10,
+                 markeredgewidth=2, markeredgecolor="black", markerfacecolor="white",
+                 zorder=5, clip_on=False)
+        extras.append(f"Surface minimum {cold_spot['value']:.2f} °C on {cold_spot['material']}")
     if extras:
         full_title += f"\n({', '.join(extras)})"
     

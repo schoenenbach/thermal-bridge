@@ -18,6 +18,7 @@ Declarative Geometry Loader
 Parses YAML scenario files to construct a SketchGeometry.
 """
 
+import math
 import yaml
 from typing import Dict, Any, List, Union
 from backend.core.geometry import SketchGeometry, MaterialID, RefinementZone
@@ -33,8 +34,9 @@ class DeclarativeGeometry(SketchGeometry):
     polygon-based (raw) and element-based (macro) construction.
     """
     
-    def __init__(self, yaml_content: Union[str, Dict[str, Any]]):
+    def __init__(self, yaml_content: Union[str, Dict[str, Any]], *, strict=False):
         super().__init__()
+        self.strict = strict
         
         if isinstance(yaml_content, str):
             self.data = yaml.safe_load(yaml_content)
@@ -52,6 +54,19 @@ class DeclarativeGeometry(SketchGeometry):
             print(e)
             raise e
             
+        # Check bounds after substitution, including bounds defined by other inputs.
+        for key, info in self.model.variable_info.items():
+            value = self.model.variables.get(key)
+            for number in (value, info.min, info.max):
+                if number is not None and (isinstance(number, str) or not math.isfinite(number)):
+                    raise ValueError(f"{key} and its limits must resolve to finite numbers")
+            if value is None:
+                raise ValueError(f"Unknown variable {key!r} in variable_info")
+            if info.min is not None and value < info.min:
+                raise ValueError(f"{key} must be at least {info.min:g} {info.unit}")
+            if info.max is not None and value > info.max:
+                raise ValueError(f"{key} must be at most {info.max:g} {info.unit}")
+
         # 1. Register Local Materials
         self._register_materials()
         
@@ -72,7 +87,6 @@ class DeclarativeGeometry(SketchGeometry):
         - String interpolation: prefix_${var} -> prefix_value
         - Math expressions: ${a} + ${b} -> result
         """
-        import math
         max_iterations = 10
         safe_scope = {"__builtins__": None, "math": math, "abs": abs, "min": min, "max": max}
         
@@ -145,6 +159,17 @@ class DeclarativeGeometry(SketchGeometry):
         prop = self.local_materials.get(name) or MaterialRegistry.get().get_by_id(name)
         return prop.solver_id if prop else getattr(MaterialID, name.upper(), None)
 
+    def material_name(self, solver_id):
+        """Return the scenario's own label for a measured face."""
+        for material in self.local_materials.values():
+            if material.solver_id == solver_id:
+                return material.id
+        prop = MaterialRegistry.get().solver_id_map.get(solver_id)
+        if prop is not None:
+            return prop.id
+        return next((name for name, mid in vars(MaterialID).items() if mid == solver_id),
+                    str(solver_id))
+
     def _setup_canvas(self):
         self.set_canvas(
             x_min=self.model.canvas.x_min,
@@ -197,6 +222,8 @@ class DeclarativeGeometry(SketchGeometry):
         if mat_upper in MAT_MAP:
             return MAT_MAP[mat_upper]
             
+        if self.strict:
+            raise ValueError(f"Unknown material '{mat_val}'")
         print(f"[WARNING] Unknown material '{mat_val}', defaulting to WALL")
         return (MaterialID.WALL, MAT_WALL)
 
@@ -242,14 +269,18 @@ class DeclarativeGeometry(SketchGeometry):
         # Special Types
         if el_type == 'polygon':
             pt_names = el_dict.get('points', [])
+            if self.strict and len(pt_names) < 3:
+                raise ValueError(f"Polygon '{name}' needs at least three points")
             if pt_names:
                 self.add_shape(pt_names, mat_id, mat_lambda, name)
             return
             
         # Factory
         try:
-            elements.Factory.create(el_type, self, **p).build()
+            elements.Factory.create(el_type, self, allow_fallback=not self.strict, **p).build()
         except Exception as e:
+            if self.strict:
+                raise ValueError(f"Cannot build '{name}' ({el_type}): {e}") from e
             print(f"[ERROR] Build failed for '{name}' ({el_type}): {e}")
 
     def _instantiate_component(self, comp_name: str, params: Dict[str, Any], off_x: float, off_y: float):
@@ -265,7 +296,6 @@ class DeclarativeGeometry(SketchGeometry):
         # But wait, usually components need parameter passing.
         
         # Let's perform a mini-substitution on the definition's elements using `params`
-        import math
         scope = {"__builtins__": None, "math": math}
         
         # We need to deep copy the definition elements to avoid mutating the template

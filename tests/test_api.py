@@ -201,6 +201,11 @@ def test_api_keeps_heat_balance_and_skips_unrequested_plots(tmp_path, monkeypatc
     metrics = response["metrics"]
     assert metrics["heat_flux_interior"] == pytest.approx(-metrics["heat_flux_exterior"])
     assert metrics["psi_value"] == pytest.approx(metrics["l2d"] - metrics["reference_conductance"])
+    spot = metrics["cold_spot"]
+    assert spot["value"] == metrics["temp_min"]
+    assert response["measurements"][spot["metric"]]["location"] == {
+        key: spot[key] for key in ("material", "x_mm", "y_mm")
+    }
     assert not list(tmp_path.iterdir())
 
 

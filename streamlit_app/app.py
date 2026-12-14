@@ -438,6 +438,11 @@ with tab_studio:
                 measurements = results.get('measurements', {})
                 if measurements:
                     st.subheader("📊 Results")
+                    spot = results.get("cold_spot")
+                    if spot:
+                        st.caption(f"Coldest assessed surface · {spot['material']} · "
+                                   f"{spot['value']:.2f} °C at "
+                                   f"({spot['x_mm']:.2f}, {spot['y_mm']:.2f}) mm")
                     cols = st.columns(3)
                     for i, (name, res) in enumerate(measurements.items()):
                         val = res.get('value')

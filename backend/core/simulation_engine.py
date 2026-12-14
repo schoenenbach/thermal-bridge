@@ -30,7 +30,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from backend.core.config import TEMP_INT, TEMP_EXT, RSI_WALL, RSE, RSI_CORNER
-from backend.core.geometry import build_material_grid, build_transient_grid, MaterialID
+from backend.core.geometry import build_material_grid, build_transient_grid, check_air_separation, MaterialID
 from backend.core.mesh import UniformMesh, AdaptiveMesh
 from backend.core.solver import (
     calculate_conductances, heat_flow_from_mask, reference_conductance, surface_temperatures,
@@ -154,43 +154,53 @@ def _design_measurements(definitions, mesh, temp, cond, grid_map, Gh, Gv, offset
     return readings
 
 
-def _surface_measurements(geom, temp, grid_map, Gh, Gv, dx, dy, rsi, rse):
+def _surface_measurements(geom, temp, grid_map, Gh, Gv, dx, dy, rsi, rse, offsets):
     """Read each air/solid face once per boundary, even with multiple filters."""
     readings = {}
     faces = {}
     minima = {}
+    canvas = geom.get_canvas_config()
+    y_off, x_off = offsets
+    origin = (canvas.x_min_mm - dx[:x_off].sum(), canvas.y_min_mm - dy[:y_off].sum())
     for metric in geom.model.measurements.surface_metrics:
         boundary = metric.boundary
         if boundary not in faces:
             air, resistance = ((MaterialID.AIR_INT, rsi) if boundary == "internal"
                                else (MaterialID.AIR_EXT, rse))
             faces[boundary] = surface_temperatures(
-                temp, Gh, Gv, grid_map, grid_map == air, dx / 1000, dy / 1000, resistance
+                temp, Gh, Gv, grid_map, grid_map == air, dx / 1000, dy / 1000, resistance,
+                origin_mm=origin,
             )
-        temperatures, materials, lengths = faces[boundary]
+        temperatures, materials, lengths, xs, ys = faces[boundary]
+        indices = np.arange(temperatures.size)
         if metric.materials is not None:
             ids = [geom.material_id(name) for name in metric.materials]
-            keep = np.isin(materials, [mid for mid in ids if mid is not None])
-            temperatures = temperatures[keep]
-            lengths = lengths[keep]
+            indices = np.flatnonzero(np.isin(materials, [mid for mid in ids if mid is not None]))
 
-        value = None
-        if temperatures.size:
-            if metric.type == "min":
-                value = float(temperatures.min())
-            elif metric.type == "max":
-                value = float(temperatures.max())
-            else:
-                value = float(np.average(temperatures, weights=lengths))
-        readings[metric.name] = {"value": value}
+        reading = {"value": None}
+        if indices.size and metric.type == "avg":
+            reading["value"] = float(np.average(temperatures[indices], weights=lengths[indices]))
+        elif indices.size:
+            select = np.argmin if metric.type == "min" else np.argmax
+            i = indices[select(temperatures[indices])]
+            reading = {
+                "value": float(temperatures[i]),
+                "location": {"x_mm": float(xs[i]), "y_mm": float(ys[i]),
+                             "material": geom.material_name(int(materials[i]))},
+            }
+        readings[metric.name] = reading
         if metric.type == "min" and boundary == "internal":
-            minima[metric.name] = value
+            minima[metric.name] = reading
 
     # Existing studies use MinT_* for the assessed building surfaces and
     # Surface_* for supplementary frame and glazing readings.
     assessed = [name for name in minima if name.startswith("MinT")] or list(minima)
-    minimum = min((minima[name] for name in assessed if minima[name] is not None), default=None)
-    return readings, minimum
+    coldest = min((name for name in assessed if minima[name]["value"] is not None),
+                  key=lambda name: minima[name]["value"], default=None)
+    if coldest is None:
+        return readings, None
+    minimum = minima[coldest]
+    return readings, {"metric": coldest, "value": minimum["value"], **minimum["location"]}
 
 
 def _output_name(name):
@@ -238,12 +248,13 @@ def solve_transient_scenario(geom, mesh, temp_init, Gh, Gv, mask, values, grid_m
     _, original_cond = build_material_grid(geom, mesh.xc, mesh.yc)
     readings = _design_measurements(geom.data.get("measurements", {}), mesh, temp, original_cond,
                                     grid_map, Gh, Gv, offsets, sides or {})
-    surface, minimum = _surface_measurements(geom, temp, grid_map, Gh, Gv, dx, dy, rsi, rse)
+    surface, cold_spot = _surface_measurements(geom, temp, grid_map, Gh, Gv, dx, dy, rsi, rse, offsets)
     readings.update(surface)
     canvas = geom.get_canvas_config()
     results = {
         "name": name, "measurements": readings, "measurements_frsi": {},
-        "temp": temp[domain], "final_temp": temp[domain], "temp_min": minimum,
+        "temp": temp[domain], "final_temp": temp[domain], "cold_spot": cold_spot,
+        "temp_min": cold_spot["value"] if cold_spot else None,
         "mesh": {"x_coords": mesh.x_coords, "y_coords": mesh.y_coords, "dx": mesh.dx_array},
         "canvas_width": canvas.width_mm, "canvas_height": canvas.height_mm,
     }
@@ -256,7 +267,7 @@ def solve_transient_scenario(geom, mesh, temp_init, Gh, Gv, mask, values, grid_m
             None if return_plot_data else f"{stem}_final.png",
             title=f"Transient End State (t={duration_s/3600:.1f}h)",
             wall_thick_mm=geom.data.get("variables", {}).get("wall_thick"),
-            x_coords=mesh.x_coords, y_coords=mesh.y_coords,
+            x_coords=mesh.x_coords, y_coords=mesh.y_coords, cold_spot=cold_spot,
         )
         if return_plot_data:
             animation.seek(0)
@@ -307,15 +318,19 @@ def solve_scenario(scenario_def, use_adaptive_mesh=True, progress_callback=None,
     if isinstance(cfg, str) and cfg.endswith(".yaml"):
         with open(cfg, encoding="utf-8") as source:
             cfg = yaml.safe_load(source)
-    if not isinstance(cfg, dict):
-        raise ValueError("Expected a scenario dictionary or a YAML file path")
-
-    geom = DeclarativeGeometry(cfg)
+    if isinstance(cfg, DeclarativeGeometry):
+        geom = cfg
+    elif isinstance(cfg, dict):
+        geom = DeclarativeGeometry(cfg)
+    else:
+        raise ValueError("Expected a scenario dictionary, prepared geometry or YAML file path")
     canvas = geom.get_canvas_config()
     mesh = AdaptiveMesh(geom) if use_adaptive_mesh else UniformMesh(geom, grid_size_mm=canvas.default_dx_mm)
     mesh.generate()
     print(f"  {mesh.info()}")
     grid_map, original_cond = build_material_grid(geom, mesh.xc, mesh.yc)
+    if geom.strict:
+        check_air_separation(grid_map, mesh)
     cond = original_cond
     dx, dy = mesh.dx_array, mesh.dy_array
 
@@ -391,8 +406,10 @@ def solve_scenario(scenario_def, use_adaptive_mesh=True, progress_callback=None,
     if needs_frsi:
         Gh, Gv = conductances(check, check_pass=True)
         field = solve_pass(f"Pass 2: fRsi (Rsi={check})", design, Gh, Gv)
-    surface, minimum = _surface_measurements(geom, field, grid_map, Gh, Gv, dx, dy,
-                                             check if needs_frsi else rsi, rse)
+    surface_rsi = check if needs_frsi else rsi
+    surface, cold_spot = _surface_measurements(geom, field, grid_map, Gh, Gv, dx, dy,
+                                               surface_rsi, rse, (y_off, x_off))
+    minimum = cold_spot["value"] if cold_spot else None
     readings.update(surface)
     frsi = None
     if needs_frsi and minimum is not None and delta and two_air_regions:
@@ -406,6 +423,9 @@ def solve_scenario(scenario_def, use_adaptive_mesh=True, progress_callback=None,
     print("\n  --- Measurement Results ---")
     if l2d is not None:
         print(f"    Interior heat flow: {flux_int:.4f} W/m, L2D: {l2d:.4f} W/(m·K)")
+    if cold_spot:
+        print(f"    Coldest assessed face: {cold_spot['material']} at "
+              f"({cold_spot['x_mm']:.2f}, {cold_spot['y_mm']:.2f}) mm, {minimum:.3f} °C")
     for label, reading in readings.items():
         value = reading["value"]
         display = f"{value:.4f}" if value is not None else "N/A"
@@ -421,6 +441,8 @@ def solve_scenario(scenario_def, use_adaptive_mesh=True, progress_callback=None,
         "psi_value": psi,
         "frsi_factor": frsi,
         "temp_min": minimum,
+        "cold_spot": cold_spot,
+        "conditions": {"ti": ti, "te": te, "rsi": rsi, "rse": rse, "surface_rsi": surface_rsi},
         "temp_max": float(np.max(field[domain])),
         "flux_int": flux_int,
         "flux_ext": flux_ext,
@@ -438,7 +460,7 @@ def solve_scenario(scenario_def, use_adaptive_mesh=True, progress_callback=None,
             title=f"{name}\n(Ti={ti}°C, Te={te}°C)",
             wall_thick_mm=geom.data.get("variables", {}).get("wall_thick"),
             grid_size_mm=getattr(mesh, "grid_size_mm", None),
-            x_coords=mesh.x_coords, y_coords=mesh.y_coords,
+            x_coords=mesh.x_coords, y_coords=mesh.y_coords, cold_spot=cold_spot,
         )
         if return_plot_data:
             results["plot_buffer"] = plot

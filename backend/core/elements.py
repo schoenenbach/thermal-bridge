@@ -322,13 +322,12 @@ class PolygonElement(Element):
 
 class Factory:
     @staticmethod
-    def create(type_name: str, sketch: SketchGeometry, **params) -> Element:
+    def create(type_name: str, sketch: SketchGeometry, *, allow_fallback=True, **params) -> Element:
         map_ = {
             'rect': RectElement,
             'wall': Wall,
             'insulation': Insulation,
             'air': Air,  # Added Air
-            'insulation_tapered': InsulationTapered,
             'insulation_tapered': InsulationTapered,
             'window_detail': WindowDetail,
             'roller_shutter': RollerShutterBox,
@@ -341,6 +340,8 @@ class Factory:
         cls = map_.get(type_name.lower())
         if cls:
             return cls(sketch, **params)
+        if not allow_fallback:
+            raise ValueError(f"Unknown element type '{type_name}'")
         else:
             # Fallback or error
             print(f"[WARNING] Unknown element type '{type_name}', using generic RectElement.")

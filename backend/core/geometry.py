@@ -389,6 +389,21 @@ class SketchGeometry(GeometryBuilder):
         return self.shapes
 
 
+def check_air_separation(grid_map, mesh):
+    """Reject indoor/outdoor neighbours on the physical mesh, before adding boundary padding."""
+    indoor = grid_map == MaterialID.AIR_INT
+    outdoor = grid_map == MaterialID.AIR_EXT
+    for axis, a, b in (("x", np.s_[:, :-1], np.s_[:, 1:]),
+                       ("y", np.s_[:-1, :], np.s_[1:, :])):
+        contact = (indoor[a] & outdoor[b]) | (outdoor[a] & indoor[b])
+        if contact.any():
+            j, i = np.unravel_index(contact.argmax(), contact.shape)
+            x = mesh.x_coords[i + 1] if axis == "x" else mesh.xc[i]
+            y = mesh.yc[j] if axis == "x" else mesh.y_coords[j + 1]
+            raise ValueError(f"Indoor and outdoor air touch at ({x:.3f}, {y:.3f}) mm. "
+                             "Check for missing material or refine the mesh.")
+
+
 def build_material_grid(geometry: GeometryBuilder, 
                         xc: np.ndarray, 
                         yc: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

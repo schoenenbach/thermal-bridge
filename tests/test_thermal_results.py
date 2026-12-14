@@ -71,6 +71,12 @@ def test_mirrored_slab_conserves_signed_heat_flow(side, ti, te):
     surface = ti - (ti - te) * 0.25 / (0.25 + 0.1 / 0.5 + 0.05)
     assert result["temp_min"] == pytest.approx(surface)
     assert result["frsi_factor"] == pytest.approx((surface - te) / (ti - te))
+    spot = result["cold_spot"]
+    assert spot["material"] == "SLAB" and spot["metric"] == "Cold face"
+    assert spot["value"] == result["temp_min"]
+    normal, tangent = (("x_mm", "y_mm") if side in ("left", "right") else ("y_mm", "x_mm"))
+    assert spot[normal] == pytest.approx(10 if side in ("left", "bottom") else 110)
+    assert spot[tangent] in (5, 15, 25, 35, 45, 55)
 
 
 def test_legacy_uniform_results_use_signed_flux_and_actual_film_drop():
@@ -97,6 +103,8 @@ def test_no_fabricated_psi_or_missing_surface_minimum():
     assert result["measurements"]["Psi"]["value"] is None
     assert result["temp_min"] is None
     assert result["frsi_factor"] is None
+    assert result["cold_spot"] is None
+    assert "location" not in result["measurements"]["Cold face"]
 
 
 def test_equal_temperatures_have_no_normalized_metrics():
@@ -114,6 +122,7 @@ def test_no_second_pass_still_measures_surface_on_design_field():
     result = run(cfg)
     assert result["measurements"]["Cold face"]["value"] == pytest.approx(20 - 25 * 0.15 / 0.4)
     assert result["measurements"]["Outside"]["value"] == pytest.approx(-5 + 25 * 0.05 / 0.4)
+    assert "location" not in result["measurements"]["Outside"]
     assert result["frsi_factor"] is None
 
 
@@ -160,6 +169,8 @@ def test_padded_boundaries_have_matching_signed_measurements(inside, outside):
     assert result["psi_value"] == pytest.approx(0, abs=1e-10)
     assert result["temp_min"] == pytest.approx(25 - 10 * 0.25 / 0.40)
     assert result["temp"].shape == (6, 6)
+    normal = "x_mm" if inside in ("left", "right") else "y_mm"
+    assert result["cold_spot"][normal] == pytest.approx(0 if inside in ("left", "bottom") else 60)
 
 
 def test_anisotropic_mesh_uses_normal_cell_dimension():
@@ -169,6 +180,26 @@ def test_anisotropic_mesh_uses_normal_cell_dimension():
     result = run(cfg)
     assert result["temp_min"] == pytest.approx(7.5)
     assert result["psi_value"] == pytest.approx(0, abs=1e-10)
+    assert result["cold_spot"]["y_mm"] == pytest.approx(110)
+    assert result["cold_spot"]["x_mm"] % 2 == pytest.approx(1)
+
+
+def test_face_coordinates_follow_the_model_origin_and_assessed_materials():
+    cfg = slab()
+    cfg["canvas"]["bounds"] = [-120, 0, -20, 40]
+    for element in cfg["elements"]:
+        element["params"]["x"] -= 120
+        element["params"]["y"] -= 20
+    cfg["measurements"]["surface_metrics"].extend([
+        {"name": "MinT_Absent", "type": "min", "boundary": "internal", "materials": ["GLASS"]},
+        {"name": "Outer", "type": "max", "boundary": "external"},
+    ])
+    result = run(cfg, use_adaptive_mesh=False)
+    assert result["cold_spot"] is None  # The supplementary minimum does not replace MinT.
+    inner = result["measurements"]["Cold face"]["location"]
+    assert inner["x_mm"] == pytest.approx(-110)
+    assert -20 < inner["y_mm"] < 40
+    assert result["measurements"]["Outer"]["location"]["x_mm"] == pytest.approx(-10)
 
 
 @pytest.mark.parametrize("reference", [

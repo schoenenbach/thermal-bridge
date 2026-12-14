@@ -586,6 +586,62 @@
       },
       "title": "TransientConfig",
       "type": "object"
+    },
+    "VariableInfo": {
+      "additionalProperties": false,
+      "description": "Optional labels and inclusive bounds for numeric study inputs.",
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "unit": {
+          "default": "",
+          "title": "Unit",
+          "type": "string"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "VariableInfo",
+      "type": "object"
     }
   },
   "description": "Configuration schema for thermal bridge simulations. Defines geometry, materials, boundary conditions, and measurement specifications.",
@@ -629,6 +685,13 @@
         ]
       },
       "title": "Variables",
+      "type": "object"
+    },
+    "variable_info": {
+      "additionalProperties": {
+        "$ref": "#/$defs/VariableInfo"
+      },
+      "title": "Variable Info",
       "type": "object"
     },
     "materials": {

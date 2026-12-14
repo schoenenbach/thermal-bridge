@@ -97,6 +97,7 @@ def _simulate(request: SimulationRequest, progress_callback=None) -> SimulationR
         psi_value=results.get("psi_value"),
         frsi_factor=results.get("frsi_factor"),
         temp_min=results.get("temp_min"),
+        cold_spot=results.get("cold_spot"),
         temp_max=results.get("temp_max"),
         heat_flux_interior=results.get("flux_int"),
         heat_flux_exterior=results.get("flux_ext"),

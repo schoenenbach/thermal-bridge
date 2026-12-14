@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thermal bridge comparison</title>
+<style>
+  :root { color-scheme:light; --ink:#172e3b; --muted:#516877; --teal:#086756; --line:#d6e0e5 }
+  * { box-sizing:border-box }
+  body { margin:0; color:var(--ink); background:#f3f6f7; font:15px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  main { max-width:1220px; margin:auto; padding:32px 28px }
+  header, .heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px }
+  h1,h2,h3,p,figure { margin:0 }
+  h1 { font-size:clamp(23px,3vw,34px); letter-spacing:-.03em }
+  h2 { font-size:21px; overflow-wrap:anywhere }
+  h3 { font-size:16px; margin:16px 0 8px }
+  p,small,figcaption { color:var(--muted) }
+  small { font-size:12px; display:block; font-weight:normal }
+  .eyebrow { color:var(--teal); font-weight:700; font-size:12px; text-transform:uppercase; letter-spacing:.12em }
+  .download { background:var(--teal); color:white; padding:9px 16px; font-size:14px; border-radius:6px; text-decoration:none }
+  .download:hover { background:#13483f }
+  section,article { background:white; border:1px solid var(--line); border-radius:10px; margin-top:22px; overflow:hidden }
+  article { padding:20px }
+  .scroll { overflow:auto }
+  table { width:100%; border-collapse:collapse; text-align:right; font-size:14px }
+  th,td { padding:10px 14px; border-bottom:1px solid var(--line); white-space:nowrap }
+  th { background:#ebf0f3; font-weight:600; vertical-align:top }
+  th:first-child, td:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere; min-width:165px }
+  td a { color:var(--teal); text-decoration-thickness:1px; text-underline-offset:3px; font-weight:650 }
+  .cases tbody tr:hover { background:#f3f8f8 }
+  tr.active { background:#e1f3ef; box-shadow:inset 4px 0 var(--teal) }
+  .cases tbody tr { cursor:pointer }
+  .note { padding:12px 14px; font-size:13px }
+  .above { color:#006755 }
+  .below { color:#9c4a0f }
+  .maps { display:grid; grid-template-columns:1fr 1fr; gap:24px; align-items:start; margin-top:15px }
+  figure { min-width:0 }
+  img,svg { display:block; width:100%; height:auto; max-height:450px; object-fit:contain }
+  polygon { stroke:#385161; stroke-width:.65; vector-effect:non-scaling-stroke }
+  polygon:hover { stroke:#101f2a; stroke-width:2; fill-opacity:.65 }
+  figcaption { font-size:13px; margin:8px 0 }
+  .reading { color:var(--teal); margin:12px 0 4px; font-weight:600 }
+  .notes { margin:20px 0; font-size:13px }
+  @media(max-width:750px) { main { padding:18px 10px } article { padding:14px } .maps { grid-template-columns:1fr } }
+  @media print {
+    body { background:white } main { padding:0 } .download { display:none }
+    article[hidden] { display:block } article { break-before:page }
+    .scroll { overflow:visible } th,td { padding:6px; font-size:11px } .maps { grid-template-columns:1fr 1fr }
+  }
+</style>
+{% macro num(v,fmt='%.3f') -%}
+  {{ fmt|format(v) if v is not none else '—' }}
+{%- endmacro %}
+<main>
+<header>
+  <div>
+    <div class="eyebrow">Steady state · {{ mesh }} mesh · {{ cases|length }} cases</div>
+    <h1>Thermal bridge comparison</h1>
+    <p>{% if not multiple_sources %}{{ cases[0].row.scenario }}{% else %}Reference · {{ cases[0].row.scenario }}{% endif %}</p>
+  </div>
+  <a class="download" href="data:text/csv;base64,{{ csv_data }}" download="summary.csv">Download CSV</a>
+</header>
+<section>
+  <div class="scroll">
+  <table class="cases" aria-label="Case comparison">
+    <thead><tr>
+      <th>Case<small>Choose to inspect</small></th>
+      <th>Heat flow<small>W/m</small></th><th>Δ flow<small>W/m</small></th>
+      <th>Ψ<small>W/(m·K)</small></th><th>Minimum<small>°C</small></th>
+      <th>Δ minimum<small>K</small></th><th>fRsi</th>
+      {% if target is not none %}<th>Margin<small>to {{ target }}</small></th>{% endif %}
+      <th>Coldest face<small>Material</small></th>
+    </tr></thead>
+    <tbody>
+    {% for c in cases %}
+    {% set r = c.row %}
+    <tr>
+      <td><a href="#case-{{ r.case }}">{{ '%02d'|format(r.case) }} · {{ r.label }}</a>
+        {% if multiple_sources and varying %}<small>{{ r.source }}</small>{% endif %}</td>
+      <td>{{ num(r.flow_W_m) }}</td>
+      <td>{{ num(r.delta_flow_W_m, '%+.3f') if not loop.first else 'Ref.' }}</td>
+      <td>{{ num(r.psi_W_mK,'%.4f') }}</td>
+      <td>{{ num(r.minimum_C) }}</td>
+      <td>{{ num(r.delta_minimum_K, '%+.3f') if not loop.first else 'Ref.' }}</td>
+      <td><strong>{{ num(r.fRsi,'%.4f') }}</strong></td>
+      {% if target is not none %}
+      <td class="{{ ('above' if r.margin_fRsi >= 0 else 'below') if r.margin_fRsi is not none else '' }}">{{ num(r.margin_fRsi,'%+.4f') }}</td>
+      {% endif %}
+      <td>{{ r.cold_material or '—' }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Changes are relative to case 01. Positive flow leaves the room. A dash means the measurement is unavailable.
+    {% if target is not none %}Margin is fRsi minus the chosen study target.{% endif %}</p>
+</section>
+{% for c in cases %}
+{% set r = c.row %}
+<article id="case-{{ r.case }}">
+  <div class="heading">
+    <div>
+      <div class="eyebrow">Case {{ '%02d'|format(r.case) }} · {{ r.source }}</div>
+      <h2>{{ r.label }}</h2>
+    </div>
+    <a class="download" href="data:application/yaml;base64,{{ c.yaml }}" download="case-{{ '%02d'|format(r.case) }}.yaml">Save case YAML</a>
+  </div>
+  {% if r.cold_material %}
+  <p class="reading">Coldest assessed face · {{ r.cold_material }} · {{ num(r.minimum_C) }} °C at
+    ({{ num(r.cold_x_mm, '%.2f') }}, {{ num(r.cold_y_mm, '%.2f') }}) mm</p>
+  {% endif %}
+  <p>Indoors {{ r.indoor_C }} °C · Outdoors {{ r.outdoor_C }} °C · Design Rsi {{ r.design_Rsi }} · Rse {{ r.Rse }} · Surface Rsi {{ r.surface_Rsi }} m²K/W</p>
+  {% if c.drawing %}
+    {% set d = c.drawing %}
+    <div class="maps">
+      <figure>
+        <h3>Construction</h3>
+        <svg role="img" aria-label="Material polygons of case {{ r.case }}" viewBox="{{ d.x }} {{ d.y }} {{ d.width }} {{ d.height }}">
+          <rect x="{{ d.x }}" y="{{ d.y }}" width="{{ d.width }}" height="{{ d.height }}" fill="{{ d.background }}"/>
+          {% for s in d.shapes %}
+          <polygon points="{{ s.points }}" fill="{{ s.color }}">
+            <title>{{ s.name }} · {{ s.material }}{% if s.conductivity is not none %} · λ {{ s.conductivity }} W/(m·K){% endif %}</title>
+          </polygon>
+          {% endfor %}
+          {% if r.cold_material %}
+          <circle cx="{{ r.cold_x_mm }}" cy="{{ -r.cold_y_mm }}" r="{{ d.radius }}" stroke="#112632"
+                  stroke-width="{{ d.radius / 3 }}" fill="white"><title>{{ r.cold_metric }} · {{ num(r.minimum_C) }} °C</title></circle>
+          {% endif %}
+        </svg>
+        <figcaption>{{ num(d.width,'%g') }} × {{ num(d.height,'%g') }} mm · Hover over a region for material and conductivity.</figcaption>
+      </figure>
+      <figure>
+        <h3>Temperature field</h3>
+        <img src="data:image/png;base64,{{ c.heatmap }}" alt="Temperature map for case {{ r.case }}">
+        <figcaption>Isotherms every 2 °C. The dashed line marks 12.6 °C where present.</figcaption>
+      </figure>
+    </div>
+  {% endif %}
+  <h3>Measurements</h3>
+  <div class="scroll">
+  <table aria-label="Case {{ r.case }} measurements">
+    <thead><tr><th>Measurement</th><th>Value</th><th>Material</th><th>x (mm)</th><th>y (mm)</th></tr></thead>
+    <tbody>
+      {% for key, reading in c.measurements.items() %}
+      {% set loc = reading.get('location') %}
+      <tr class="{{ 'active' if key == r.cold_metric else '' }}"><td>{{ key }}</td>
+        <td>{{ num(reading.value,'%.4f') }}{{ ' °C' if loc else '' }}</td>
+        <td>{{ loc.material if loc else '' }}</td>
+        <td>{{ num(loc.x_mm, '%.2f') if loc else '' }}</td><td>{{ num(loc.y_mm, '%.2f') if loc else '' }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="note">L₂D {{ num(r.L2D_W_mK, '%.4f') }} W/(m·K) · Reference {{ num(r.reference_W_mK, '%.4f') }} W/(m·K)
+    · Sum of air flows {{ num(r.balance_W_m, '%.2e') }} W/m</p>
+</article>
+{% endfor %}
+<p class="notes">Compare like sections with matching conditions and surface definitions. The circle marks one face midpoint on the computed mesh.
+  Review the geometry and projected reference lengths before using these results for a building detail.</p>
+</main>
+<script>
+const rows = [...document.querySelectorAll('.cases tbody tr')];
+const panels = [...document.querySelectorAll('article')];
+function select(index) {
+  panels.forEach((panel, i) => {
+    panel.hidden = i !== index;
+    rows[i].classList.toggle('active', i === index);
+    rows[i].querySelector('a').setAttribute('aria-current', i === index ? 'true' : 'false');
+  });
+}
+rows.forEach((row, i) => row.addEventListener('click', event => {
+  event.preventDefault();
+  select(i);
+  if (panels[i].getBoundingClientRect().top > innerHeight - 130) panels[i].scrollIntoView();
+}));
+select(Math.max(0, panels.findIndex(panel => '#' + panel.id === location.hash)));
+</script>
+</html>

@@ -87,11 +87,21 @@ class ValidationResult(BaseModel):
     scenario_name: Optional[str] = None
 
 
+class ColdSpot(BaseModel):
+    """Midpoint of the coldest assessed interior face in model coordinates."""
+    metric: str
+    material: str
+    x_mm: float
+    y_mm: float
+    value: float
+
+
 class SimulationMetrics(BaseModel):
     """Key simulation result metrics."""
     psi_value: Optional[float] = None
     frsi_factor: Optional[float] = None
     temp_min: Optional[float] = None
+    cold_spot: Optional[ColdSpot] = None
     temp_max: Optional[float] = None
     heat_flux_interior: Optional[float] = None
     heat_flux_exterior: Optional[float] = None

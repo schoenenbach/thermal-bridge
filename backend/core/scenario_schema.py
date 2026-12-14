@@ -378,6 +378,15 @@ class RefinementZoneDef(BaseModel):
 
 # --- Main Scenario ---
 
+class VariableInfo(BaseModel):
+    """Optional labels and inclusive bounds for numeric study inputs."""
+    model_config = ConfigDict(extra="forbid")
+    label: str
+    unit: str = ""
+    min: Optional[VariableValue] = None
+    max: Optional[VariableValue] = None
+
+
 class Scenario(BaseModel):
     """
     Root scenario definition.
@@ -391,6 +400,7 @@ class Scenario(BaseModel):
     
     # Variables for substitution (supports ${var} syntax)
     variables: Dict[str, VariableValue] = Field(default_factory=dict)
+    variable_info: Dict[str, VariableInfo] = Field(default_factory=dict)
     
     # Self-contained material definitions
     materials: List[MaterialDef] = Field(default_factory=list)

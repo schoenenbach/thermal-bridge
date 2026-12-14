@@ -312,6 +312,16 @@ const GeometryEditor: React.FC<GeometryEditorProps> = ({ filename }) => {
                                                     </td>
                                                 </tr>
                                             ))}
+                                            {simResult.metrics?.cold_spot && (
+                                                <tr>
+                                                    <td style={{ fontWeight: 'bold', padding: '5px' }}>Coldest face</td>
+                                                    <td style={{ padding: '5px' }}>
+                                                        {simResult.metrics.cold_spot.material} at
+                                                        {' '}({simResult.metrics.cold_spot.x_mm.toFixed(2)},
+                                                        {' '}{simResult.metrics.cold_spot.y_mm.toFixed(2)}) mm
+                                                    </td>
+                                                </tr>
+                                            )}
                                         </tbody>
                                     </table>
                                 </div>

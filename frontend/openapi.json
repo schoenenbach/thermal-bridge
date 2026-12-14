@@ -702,6 +702,40 @@
   },
   "components": {
     "schemas": {
+      "ColdSpot": {
+        "properties": {
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "material": {
+            "type": "string",
+            "title": "Material"
+          },
+          "x_mm": {
+            "type": "number",
+            "title": "X Mm"
+          },
+          "y_mm": {
+            "type": "number",
+            "title": "Y Mm"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric",
+          "material",
+          "x_mm",
+          "y_mm",
+          "value"
+        ],
+        "title": "ColdSpot",
+        "description": "Midpoint of the coldest assessed interior face in model coordinates."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1032,6 +1066,16 @@
             ],
             "title": "Temp Min"
           },
+          "cold_spot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ColdSpot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "temp_max": {
             "anyOf": [
               {
@@ -1053,6 +1097,39 @@
               }
             ],
             "title": "Heat Flux Interior"
+          },
+          "heat_flux_exterior": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heat Flux Exterior"
+          },
+          "l2d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "L2D"
+          },
+          "reference_conductance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Conductance"
           },
           "solver_iterations": {
             "anyOf": [
@@ -1193,6 +1270,16 @@
             ],
             "title": "Mold Risk Map Url"
           },
+          "temperature_data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemperatureData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "measurements": {
             "additionalProperties": true,
             "type": "object",
@@ -1205,6 +1292,56 @@
         ],
         "title": "SimulationResult",
         "description": "Result of a simulation run."
+      },
+      "TemperatureData": {
+        "properties": {
+          "data": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "width": {
+            "type": "number",
+            "title": "Width"
+          },
+          "height": {
+            "type": "number",
+            "title": "Height"
+          },
+          "temp_min": {
+            "type": "number",
+            "title": "Temp Min"
+          },
+          "temp_max": {
+            "type": "number",
+            "title": "Temp Max"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "cols": {
+            "type": "integer",
+            "title": "Cols"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "width",
+          "height",
+          "temp_min",
+          "temp_max",
+          "rows",
+          "cols"
+        ],
+        "title": "TemperatureData",
+        "description": "Compressed temperature array for client-side rendering."
       },
       "ValidationError": {
         "properties": {
