@@ -302,6 +302,10 @@ const GeometryEditor: React.FC<GeometryEditorProps> = ({ filename }) => {
                                                 ['Ψ', simResult.metrics?.psi_value, 4, 'W/(m·K)'],
                                                 ['L₂D', simResult.metrics?.l2d, 4, 'W/(m·K)'],
                                                 ['Indoor heat flow', simResult.metrics?.heat_flux_interior, 3, 'W/m'],
+                                                ['Outdoor heat flow', simResult.metrics?.heat_flux_exterior, 3, 'W/m'],
+                                                ...(simResult.metrics?.heat_flux_fixed
+                                                    ? [['Fixed boundary heat flow', simResult.metrics.heat_flux_fixed, 3, 'W/m']]
+                                                    : []),
                                                 ['fRsi', simResult.metrics?.frsi_factor, 3, ''],
                                                 ['Min. surface temperature', simResult.metrics?.temp_min, 2, '°C'],
                                             ].map(([label, value, digits, unit]) => (

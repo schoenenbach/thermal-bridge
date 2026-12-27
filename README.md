@@ -88,8 +88,9 @@ python -m backend.scripts.compare scenarios/scenario_5.yaml \
   The optional margin is fRsi minus your chosen study target.
   At 20 °C indoors and −5 °C outdoors a target of 0.70 corresponds to
   12.5 °C. The dashed 12.6 °C isotherm is a separate, fixed plot reference.
-- Scenario 5 links `wall_thick`, `win_pos` (setback from the exterior masonry
-  face), `reveal_ins_mm` and the facade taper to the geometry. The window,
+- Scenarios 1–9 link `wall_thick` and `win_pos` (setback from the exterior
+  masonry face) to the geometry. Scenario 5 also supports `reveal_ins_mm`
+  and the facade taper. The window,
   indoor air and shutter rails move together. The reveal stays at its finished
   height as the insulation thickness changes. All these dimensions are in mm.
 - `--vary` accepts numeric variables or existing numeric paths such as
@@ -110,42 +111,83 @@ flow means the room loses heat. For two air temperatures and no other heat
 sources, the two signed flows should sum to zero. The coupling coefficient
 L₂D is the interior flow divided by the indoor–outdoor temperature difference.
 
-**Ψ** is L₂D minus the sum of each reference U-value times its projected
-length in metres. The solver returns `None` (JSON `null`) when a reference
-is missing or when the temperature difference is zero. To migrate a custom
-scenario, add `measurements.psi_reference`. Each section uses either a U-value
-in W/(m²·K), including the films, or a mapping of scenario materials to layer
-thicknesses in mm. The latter uses the design surface resistances and the
-conductivities declared under `materials`.
+**Ψ** is L₂D minus the conductance of the reference assembly. Each
+`psi_reference` entry contributes the projected length in metres times
+its U-value in W/(m²·K). Supply either `u_value` including both films,
+or layer thicknesses in mm for use with the scenario conductivities and
+design surface resistances. A missing reference or zero temperature
+difference gives `None` (JSON `null`).
+
+Scenarios 1–9 extend the wall 1,500 mm and the window section 500 mm from
+the junction. The wall is the only 1D reference. With `reference_window`
+enabled, a second solve adds the conductance of the detached window.
+It retains the frame, sash, glazing and indoor air on the same mesh,
+replaces the rest of the reveal with outdoor air, and cuts the frame base
+and far glass edge adiabatically. Omit frame and glass entries from
+`psi_reference` to avoid counting the window twice. Check the cut distances
+and refine the mesh when adapting this horizontal section.
 
 ```yaml
+boundary_conditions:
+  convective:
+    internal_check: { R: 0.25 }
+  surface_resistance: { FRAME: 0.13, GLASS: 0.13 }
 measurements:
+  reference_window: true
   psi_reference:
-    - length_mm: 250
+    - length_mm: 1500
       layers_mm: { WALL: 360, INSULATION: 200 }
-    - { length_mm: 130, u_value: 1.3 }
-    - { length_mm: 120, u_value: 1.1 }
   surface_metrics:
-    - { name: MinT_Wall, type: min, boundary: internal, materials: [WALL] }
+    - { name: Wall, type: min, boundary: internal, materials: [WALL, INSULATION], assess: true }
+    - { name: Frame, type: min, boundary: internal, materials: [FRAME], assess: false }
+    - { name: Glass, type: min, boundary: internal, materials: [GLASS], assess: false }
   derived:
     - { name: Psi, formula: psi_value }
     - { name: fRsi, formula: frsi }
 ```
 
-Scenarios 1–9 use the projected wall, frame including the sash, and exposed
-glazing lengths. The pipe example compares a 2D section to the undisturbed
-floor of the same width. Its Ψ is a per-metre result and cannot describe
-the total heat loss of a single 3D penetration.
+**fRsi** uses (minimum assessed interior surface temperature − outdoor
+temperature) divided by (indoor temperature − outdoor temperature).
+The check pass applies `internal_check.R` (default 0.25 m²·K/W) to the
+building fabric. Frame and glazing retain the indoor design resistance
+by default. Use `surface_resistance` for material-specific overrides.
+These are [assumptions for the horizontal section](https://www.zub-systems.de/de/support/faqs/zub-argos/zub-argos-aenderung-der-waermeuebergangswiderstaende-gemaess-din-4108-2).
 
-**fRsi** uses (minimum interior surface temperature − outdoor temperature)
-divided by (indoor temperature − outdoor temperature). When requested, the
-second pass uses `internal_check.R` (default 0.25 m²·K/W). Interior minima
-named `MinT*` select the assessed surfaces. If none have that prefix, all
-interior minima are used. A missing surface yields an unavailable result.
-The plotted field comes from this pass when present. Point probes and heat
-flows always refer to the design pass.
+Use `assess` to select the interior minima that contribute to fRsi.
+If omitted, only minima filtered exclusively to frame or glazing are
+excluded. An unfiltered minimum includes all indoor faces. If any assessed
+group has no exposed face, fRsi is unavailable. The plotted field comes
+from the check pass when requested. Point probes and heat flows always
+refer to the design pass.
+
+**Rails** use a solid seal and assume unventilated rectangular cavities.
+Setting `params.cavity_emissivity` on a rectangular `CAVITY` calculates
+an equivalent conductivity for horizontal heat flow at a 10 °C mean and
+a 10 K difference. The examples assume 0.9 on both faces. Check the
+[reference conditions](https://www.physibel.be/uploads/knowledge_bases/document/107/VoltraManual.pdf?t=1764682454#page=63)
+and ventilation against the actual profile.
+
+**Prescribed temperatures** on a `dirichlet` edge apply at the cell face.
+The pipe example uses `boundary_conditions.fixed_materials: { WATER: 10 }`
+to hold the water at 10 °C. Include `flux_fixed` in the signed heat
+balance for fixed temperatures. The solver leaves L₂D, Ψ and fRsi unset
+for these models. All flows are per metre of the 2D section.
+
+**Transient runs** require density in kg/m³ and specific heat in J/(kg·K)
+for the solids. Supply `density` and `heat_capacity` locally for materials
+without registered values. The implicit solver checks each time step
+against the heat equation and falls back to a sparse direct solve when
+needed.
+
+**Humidity** in the Streamlit view refers to exposed indoor faces.
+The monthly Glaser check flags supersaturation at layer interfaces.
+It does not track annual condensate accumulation or drying. The VTT
+approximation uses a [climate-dependent growth limit](https://arxiv.org/pdf/1804.02992#page=8).
 
 ### Importing DXF/CAD
+The importer converts DXF drawing units to mm before filtering polygons.
+Unitless drawings are assumed to use mm.
+
 The application supports importing 2D geometry from **DXF** files. It extracts geometry from:
 - **Polylines** (LWPOLYLINE, POLYLINE)
 - **Hatches** (HATCH boundaries)
@@ -202,7 +244,7 @@ To verify the solver accuracy against ISO 10211:
 python -m backend.core.run_iso_tests all
 python -m backend.core.run_iso_tests all --mesh uniform
 ```
-The runner compares one temperature in Case 1 and nine temperatures and heat flow in Case 2. These checks cover the supplied benchmarks. Separate regression tests exercise Ψ, mirrored geometry and energy conservation.
+The runner checks 28 temperatures against the analytical solution in Case 1 and nine temperatures and the heat flow in Case 2. These checks cover the supplied benchmarks. Separate regression tests exercise Ψ, mirrored geometry and energy conservation.
 
 ### Running Unit Tests
 Include the numerical integration tests by enabling `--slow`.
@@ -253,7 +295,7 @@ measurements:
 The window examples use the following defaults.
 -   **Interior**: 20.0 °C (Rsi = 0.13 m²K/W)
 -   **Exterior**: -5.0 °C (Rse = 0.04 m²K/W)
--   **Condensation Check**: Rsi = 0.25 m²K/W (used in a second pass for fRsi calculation).
+-   **Surface check** uses Rsi = 0.25 m²K/W for the building fabric and 0.13 m²K/W for frame and glazing.
 
 You can override these standards per scenario in the YAML file:
 

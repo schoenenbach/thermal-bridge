@@ -141,3 +141,39 @@ def test_native_sor_agrees_with_sparse_at_insulated_edges():
 if __name__ == "__main__":
     test_transient_solver_1d_diffusion()
     print("Test Passed")
+
+
+def test_stiff_step_matches_direct_euler_and_conserves_energy():
+    # A thin metal link couples the two interior cells far more strongly
+    # than their boundary films. One sweep cannot equilibrate them.
+    gh = np.array([[0.5, 200., 0.2, 0.]])
+    gv = np.zeros_like(gh)
+    old = np.array([[20., 7.5, 7.5, -5.]])
+    capacity = np.array([[0., 30., 90., 0.]])
+    fixed = np.array([[True, False, False, True]])
+    expected = old[0, 1:3]
+    for _ in range(2):
+        expected = np.linalg.solve([[200.6, -200], [-200, 200.5]],
+                                   [10 + 0.1 * expected[0], -1 + 0.3 * expected[1]])
+    result = solve_transient(old, old, gh, gv, capacity, fixed, old, dt=300, steps=2, max_iter=1)
+    np.testing.assert_allclose(result[0, 1:3], expected, atol=1e-10)
+    first = solve_transient(old, old, gh, gv, capacity, fixed, old, dt=300, max_iter=1)
+    incoming = 0.5 * (20 - first[0, 1]) + 0.2 * (-5 - first[0, 2])
+    assert np.sum((first - old) * capacity) / 300 == pytest.approx(incoming, abs=1e-9)
+
+
+def test_storage_uses_registry_or_explicit_values():
+    from backend.core.declarative_geometry import DeclarativeGeometry
+
+    cfg = {"name": "Store", "canvas": {"bounds": [0, 10, 0, 10], "grid": 1}, "elements": [],
+           "materials": [{"id": "CUSTOM", "lambda": 0.5, "density": 450, "heat_capacity": 1500}]}
+    geom = DeclarativeGeometry(cfg)
+    grid = np.array([[geom.material_id("CUSTOM"), geom.material_id("insulation_generic")]])
+    rho, cp = build_transient_grid(geom, grid)
+    np.testing.assert_allclose(rho * cp, [[675000, 28000]])
+    assert geom._resolve_material(MaterialID.WALL) == geom._resolve_material("WALL")
+    with pytest.raises(ValueError, match="Unknown numeric"):
+        geom._resolve_material(123456)
+    del cfg["materials"][0]["density"]
+    with pytest.raises(ValueError, match="density"):
+        build_transient_grid(DeclarativeGeometry(cfg), grid)

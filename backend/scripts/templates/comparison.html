@@ -108,7 +108,12 @@
   <p class="reading">Coldest assessed face · {{ r.cold_material }} · {{ num(r.minimum_C) }} °C at
     ({{ num(r.cold_x_mm, '%.2f') }}, {{ num(r.cold_y_mm, '%.2f') }}) mm</p>
   {% endif %}
-  <p>Indoors {{ r.indoor_C }} °C · Outdoors {{ r.outdoor_C }} °C · Design Rsi {{ r.design_Rsi }} · Rse {{ r.Rse }} · Surface Rsi {{ r.surface_Rsi }} m²K/W</p>
+  <p>Indoors {{ r.indoor_C }} °C · Outdoors {{ r.outdoor_C }} °C · Design Rsi {{ r.design_Rsi }} · Rse {{ r.Rse }} · Surface Rsi {{ r.surface_Rsi }}
+    {% if r.surface_overrides %}({{ r.surface_overrides }}){% endif %} m²K/W</p>
+  {% if r.assessed_materials %}<p>Assessed materials · {{ r.assessed_materials }}</p>{% endif %}
+  {% if r.assessment_changed %}<p class="note"><strong>Different assessed surfaces.</strong>
+    Check which materials are exposed in this case before comparing minima with case 01.</p>{% endif %}
+  {% if r.fixed_flow_W_m %}<p>Fixed material heat flow · {{ num(r.fixed_flow_W_m) }} W/m</p>{% endif %}
   {% if c.drawing %}
     {% set d = c.drawing %}
     <div class="maps">

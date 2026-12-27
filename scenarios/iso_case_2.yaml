@@ -12,7 +12,7 @@ description: |
 
   Validation:
   - Point temperatures A-I (see measurements)
-  - Heat flux through interior surface should be 9.5 W/m ± 0.5W/m
+  - Heat flux through interior surface should be 9.5 W/m ± 0.1W/m
 
 # Explicit Material Definitions
 materials:

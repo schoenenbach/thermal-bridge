@@ -17,8 +17,8 @@
 Glaser Method for Interstitial Condensation Analysis (ISO 13788)
 
 This module implements the simplified steady-state Glaser method for assessing
-the risk of interstitial condensation due to water vapor diffusion, compliant
-with ISO 13788:2012.
+the risk of interstitial condensation due to water vapor diffusion. It screens
+for saturation crossings only and does not compute annual condensate mass.
 
 The method calculates temperature and vapor pressure profiles through a 
 multi-layer building component and identifies interfaces where condensation
@@ -74,7 +74,7 @@ class GlaserResult:
     Attributes:
         interfaces: Names of interfaces (n+1 for n layers, including surfaces)
         temperatures: Temperature at each interface [°C]
-        vapor_pressures: Actual vapor pressure at each interface [Pa]
+        vapor_pressures: Trial vapor pressure before condensation at each interface [Pa]
         saturation_pressures: Saturation vapor pressure at each interface [Pa]
         condensation_risk: Boolean indicating if condensation occurs at each interface
         condensation_interfaces: List of interface indices where condensation occurs
@@ -219,7 +219,7 @@ def calculate_vapor_pressure_profile(
         cumulative_sd = 0.0
         
         for i in range(1, len(temperatures) - 1):
-            cumulative_sd += sd_values[i]
+            cumulative_sd += sd_values[i - 1]
             vapor_pressures[i] = p_interior - (cumulative_sd / sd_total) * delta_p
     
     # Check for condensation: vapor pressure > saturation pressure
@@ -245,7 +245,8 @@ def check_monthly_condensation(
     R_se: float = 0.04
 ) -> List[GlaserResult]:
     """
-    Perform month-by-month Glaser analysis for annual assessment.
+    Screen individual months for saturation crossings. This does not track
+    accumulated condensate or evaporation across months.
     
     ISO 13788 requires checking condensation for each month using monthly
     mean temperatures and humidities to assess annual accumulation/drying.

@@ -287,3 +287,11 @@ class TestIterativeSolver:
         # Temperature should be reasonable
         assert np.min(temp) >= -5.0
         assert np.max(temp) <= 20.0
+
+
+def test_rectangular_cavity_view_factor_and_narrow_breadth():
+    d = 0.04
+    narrow = calculate_lambda_eq(d, 15, 5, b=0.004)
+    wide = calculate_lambda_eq(d, 15, 5, b=0.1)
+    plates = calculate_lambda_eq(d, 15, 5)
+    assert 0.025 < narrow < wide < plates

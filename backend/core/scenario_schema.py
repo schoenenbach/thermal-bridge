@@ -32,7 +32,9 @@ VariableValue = Union[float, int, str]
 class MaterialDef(BaseModel):
     """Explicit material definition."""
     id: str = Field(..., description="Unique identifier for the material (e.g. 'WALL')")
-    lambda_val: float = Field(..., alias='lambda', description="Thermal conductivity in W/(m*K)")
+    density: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="Density in kg/m³")
+    heat_capacity: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="Specific heat in J/(kg K)")
+    lambda_val: float = Field(..., alias='lambda', gt=0, allow_inf_nan=False, description="Thermal conductivity in W/(m*K)")
     color: str = Field("#808080", description="Hex color for visualization")
     description: Optional[str] = None
     
@@ -71,6 +73,7 @@ class CanvasConfig(BaseModel):
 
 class RectParams(BaseModel):
     """Parameters for rect elements."""
+    cavity_emissivity: Optional[float] = Field(None, gt=0, le=1)
     x: Union[float, str] = Field(0.0, description="X coordinate (mm)")
     y: Union[float, str] = Field(0.0, description="Y coordinate (mm)")
     width: Union[float, str] = Field(0.0, description="Width (mm)")
@@ -272,6 +275,7 @@ class SurfaceMetric(BaseModel):
     type: Literal['min', 'max', 'avg']
     boundary: Literal['internal', 'external']
     materials: Optional[List[str]] = None
+    assess: Optional[bool] = Field(None, description="Include this indoor minimum in fRsi. Defaults to building surfaces.")
 
 
 class DerivedMetric(BaseModel):
@@ -313,6 +317,7 @@ class MeasurementsConfig(BaseModel):
     point_probes: List[PointProbe] = Field(default_factory=list)
     surface_metrics: List[SurfaceMetric] = Field(default_factory=list)
     boundary_flux: List[BoundaryFlux] = Field(default_factory=list)
+    reference_window: bool = Field(False, description="Add the detached frame and glass conductance to the 1D reference")
     psi_reference: List[PsiReference] = Field(default_factory=list)
     derived: List[DerivedMetric] = Field(default_factory=list)
 
@@ -332,6 +337,7 @@ class BoundaryConditions(BaseModel):
         description="Room profile ID (e.g., 'living_room', 'bathroom'). Auto-populates convective BCs."
     )
     dirichlet: Dict[str, float] = Field(default_factory=dict, description="Fixed temperature BCs")
+    fixed_materials: Dict[str, float] = Field(default_factory=dict, description="Isothermal material reservoirs in °C")
     adiabatic: List[str] = Field(default_factory=list, description="Adiabatic boundary names")
     convective: Dict[str, Union[ConvectiveBCParams, Dict[str, float]]] = Field(
         default_factory=dict, 
@@ -339,7 +345,7 @@ class BoundaryConditions(BaseModel):
     )
     surface_resistance: Dict[Union[int, str], float] = Field(
         default_factory=dict, 
-        description="Surface resistance overrides by material ID (can be int or string)"
+        description="Interior check-film overrides by solid material ID in m² K/W"
     )
 
 
@@ -370,10 +376,10 @@ class RefinementZoneDef(BaseModel):
     x_max: float
     y_min: float
     y_max: float
-    target_dx: float
-    target_dy: Optional[float] = None  # defaults to target_dx if not specified
+    target_dx: float = Field(gt=0, allow_inf_nan=False)
+    target_dy: Optional[float] = Field(None, gt=0, allow_inf_nan=False)  # defaults to target_dx if not specified
     priority: int = 0
-    grading: float = 1.0 # Default grading factor
+    grading: float = Field(1.0, ge=1, allow_inf_nan=False)
 
 
 # --- Main Scenario ---

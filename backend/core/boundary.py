@@ -57,7 +57,7 @@ def get_interface_mask(
         Tuple of (row_indices, col_indices) for interface links in Gh/Gv
     """
     # Solid = anything that's not AIR_INT or AIR_EXT
-    is_solid = (grid_map != MaterialID.AIR_INT) & (grid_map != MaterialID.AIR_EXT)
+    is_solid = grid_map > MaterialID.AIR_INT
     
     if direction == 'left':
         # Air at left (j), Solid at right (j+1)
@@ -109,6 +109,19 @@ def calculate_surface_conductance(
     return area / R_total
 
 
+def interface_faces(grid_map, air_mask, dx_m, dy_m):
+    """Yield link, air, solid indices and face geometry in a single consistent order."""
+    for side in ("left", "right", "down", "up"):
+        j, i = get_interface_mask(grid_map, air_mask, side)
+        air = j + (side == "up"), i + (side == "right")
+        solid = j + (side == "down"), i + (side == "left")
+        if side in ("left", "right"):
+            area, depth = dy_m[j], dx_m[solid[1]]
+        else:
+            area, depth = dx_m[i], dy_m[solid[0]]
+        yield side, (j, i), air, solid, area, depth
+
+
 def apply_film_coefficients(
     Gh: np.ndarray,
     Gv: np.ndarray,
@@ -116,72 +129,39 @@ def apply_film_coefficients(
     cond: np.ndarray,
     dx_array: np.ndarray,
     dy_array: np.ndarray,
-    surface_resistances: Dict[int, float]
+    surface_resistances: Dict[int, float],
+    *,
+    interior_overrides=None,
+    side_resistances=None,
 ) -> None:
+    """Connect air to solid centres through the film and half the solid cell.
+
+    A padded side with zero film resistance prescribes the *face* temperature.
+    A material override applies only on the indoor side of the solid.
     """
-    Apply surface film coefficients (h = 1/R) to conductance matrices.
-    
-    This modifies Gh and Gv in-place to correctly model the thermal resistance
-    at air-solid interfaces according to ISO 10211 methodology.
-    
-    Args:
-        Gh: Horizontal conductance matrix [W/K] - modified in place
-        Gv: Vertical conductance matrix [W/K] - modified in place
-        grid_map: Material ID grid (ny, nx)
-        cond: Thermal conductivity grid [W/(m·K)]
-        dx_array: Cell widths in x-direction [mm]
-        dy_array: Cell heights in y-direction [mm]
-        surface_resistances: Dict mapping MaterialID -> R_surface [m²K/W]
-            e.g., {MaterialID.AIR_INT: 0.13, MaterialID.AIR_EXT: 0.04}
-    """
-    dx_m = dx_array / 1000.0  # Convert to meters
-    dy_m = dy_array / 1000.0
-    
-    for air_material, R_surface in surface_resistances.items():
-        air_mask = (grid_map == air_material)
-        
-        if not np.any(air_mask):
-            continue
-        
-        # --- Horizontal interfaces ---
-        
-        # Air at left, solid at right
-        y_idx, x_idx = get_interface_mask(grid_map, air_mask, 'left')
-        if len(y_idx) > 0:
-            # Solid is at x_idx + 1
-            k_s = cond[y_idx, x_idx + 1]
-            dx_s = dx_m[x_idx + 1]
-            dy = dy_m[y_idx]
-            Gh[y_idx, x_idx] = calculate_surface_conductance(k_s, dx_s, R_surface, dy)
-        
-        # Solid at left, air at right
-        y_idx, x_idx = get_interface_mask(grid_map, air_mask, 'right')
-        if len(y_idx) > 0:
-            # Solid is at x_idx
-            k_s = cond[y_idx, x_idx]
-            dx_s = dx_m[x_idx]
-            dy = dy_m[y_idx]
-            Gh[y_idx, x_idx] = calculate_surface_conductance(k_s, dx_s, R_surface, dy)
-        
-        # --- Vertical interfaces ---
-        
-        # Air below, solid above
-        y_idx, x_idx = get_interface_mask(grid_map, air_mask, 'down')
-        if len(y_idx) > 0:
-            # Solid is at y_idx + 1
-            k_s = cond[y_idx + 1, x_idx]
-            dy_s = dy_m[y_idx + 1]
-            dx = dx_m[x_idx]
-            Gv[y_idx, x_idx] = calculate_surface_conductance(k_s, dy_s, R_surface, dx)
-        
-        # Solid above, air below
-        y_idx, x_idx = get_interface_mask(grid_map, air_mask, 'up')
-        if len(y_idx) > 0:
-            # Solid is at y_idx
-            k_s = cond[y_idx, x_idx]
-            dy_s = dy_m[y_idx]
-            dx = dx_m[x_idx]
-            Gv[y_idx, x_idx] = calculate_surface_conductance(k_s, dy_s, R_surface, dx)
+    sides = side_resistances or {}
+    for air_id, default in surface_resistances.items():
+        faces = interface_faces(grid_map, grid_map == air_id, dx_array / 1000, dy_array / 1000)
+        for side, link, air, solid, area, depth in faces:
+            horizontal = side in ("left", "right")
+            edge = {"down": "bottom", "up": "top"}.get(side, side)
+            film = np.full(area.shape, default, dtype=float)
+            if edge in sides:
+                axis = 1 if horizontal else 0
+                border = 0 if side in ("left", "down") else grid_map.shape[axis] - 1
+                film[air[axis] == border] = sides[edge]
+            if air_id == MaterialID.AIR_INT and interior_overrides:
+                for mid, resistance in interior_overrides.items():
+                    film[(grid_map[solid] == mid) & (film > 0)] = resistance
+            g = Gh if horizontal else Gv
+            g[link] = calculate_surface_conductance(cond[solid], depth, film, area)
+
+    # A padding cell represents a reservoir, never a path between reservoirs.
+    for side in sides:
+        if side in ("bottom", "top"):
+            Gh[0 if side == "bottom" else -1, :] = 0
+        else:
+            Gv[:, 0 if side == "left" else -1] = 0
 
 
 def pad_domain_for_convective_bc(
@@ -271,38 +251,6 @@ def pad_domain_for_convective_bc(
         dy_padded = np.append(dy_padded, 1.0)
     
     return cond_padded, grid_map_padded, dx_padded, dy_padded, y_off, x_off
-
-
-def apply_convective_boundary_conductances(
-    Gh: np.ndarray,
-    Gv: np.ndarray,
-    dx_array: np.ndarray,
-    conv_bcs: Dict[str, Dict[str, float]],
-    ny: int,
-    dy_array: Optional[np.ndarray] = None,
-) -> None:
-    """Apply the padded surface-node convention G = face length / R on each side.
-
-    Insulate tangential links in the padding, including the shared corner
-    nodes. This keeps adjacent air layers from exchanging heat directly.
-    """
-    if "bottom" in conv_bcs:
-        Gv[0, :] = dx_array / 1000 / conv_bcs["bottom"].get("R", 0.13)
-    if "top" in conv_bcs:
-        Gv[ny - 2, :] = dx_array / 1000 / conv_bcs["top"].get("R", 0.04)
-    if "left" in conv_bcs or "right" in conv_bcs:
-        if dy_array is None:
-            raise ValueError("Horizontal boundary conductances require cell heights")
-        if "left" in conv_bcs:
-            Gh[:, 0] = dy_array / 1000 / conv_bcs["left"].get("R", 0.13)
-            Gv[:, 0] = 0.0
-        if "right" in conv_bcs:
-            Gh[:, -2] = dy_array / 1000 / conv_bcs["right"].get("R", 0.04)
-            Gv[:, -1] = 0.0
-    if "bottom" in conv_bcs:
-        Gh[0, :] = 0.0
-    if "top" in conv_bcs:
-        Gh[-1, :] = 0.0
 
 
 class BoundaryConditionAssembler:

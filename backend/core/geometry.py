@@ -33,6 +33,7 @@ from matplotlib.path import Path
 # Material IDs
 class MaterialID:
     """Material identifier constants for grid cells."""
+    DIRICHLET = -1  # Zero-film reservoir outside the physical mesh
     AIR_EXT = 0
     AIR_INT = 1
     WALL = 2
@@ -282,6 +283,8 @@ class GeometryBuilder(ABC):
     def get_material_density(self, material_id: int) -> float:
         defaults = {
             MaterialID.WALL: 1800.0,
+            MaterialID.CAVITY: 1.2,
+            MaterialID.STYRODUR: 35.0,
             MaterialID.INSULATION: 20.0,
             MaterialID.REVEAL_INS: 20.0,
             MaterialID.FRAME: 500.0,
@@ -298,6 +301,8 @@ class GeometryBuilder(ABC):
     def get_material_heat_capacity(self, material_id: int) -> float:
         defaults = {
             MaterialID.WALL: 1000.0,
+            MaterialID.CAVITY: 1000.0,
+            MaterialID.STYRODUR: 1450.0,
             MaterialID.INSULATION: 1400.0,
             MaterialID.REVEAL_INS: 1400.0,
             MaterialID.FRAME: 1000.0,
@@ -449,6 +454,8 @@ def build_transient_grid(geometry: GeometryBuilder,
     unique_ids = np.unique(grid_map)
     
     for mid in unique_ids:
+        if mid == MaterialID.DIRICHLET:
+            continue
         mask = (grid_map == mid)
         rho[mask] = geometry.get_material_density(mid)
         cp[mask] = geometry.get_material_heat_capacity(mid)

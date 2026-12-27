@@ -39,7 +39,8 @@ import numpy as np
 router = APIRouter()
 
 def compress_temperature_data(temp_array: np.ndarray, canvas_width: float, 
-                               canvas_height: float, max_resolution: int = 200) -> TemperatureData:
+                               canvas_height: float, max_resolution: int = 200, *,
+                               mesh=None) -> TemperatureData:
     """
     Downsample and compress temperature array for frontend rendering.
     
@@ -54,14 +55,16 @@ def compress_temperature_data(temp_array: np.ndarray, canvas_width: float,
     """
     rows, cols = temp_array.shape
     
-    # Downsample if too large
-    if max(rows, cols) > max_resolution:
-        step_r = (rows + max_resolution - 1) // max_resolution
-        step_c = (cols + max_resolution - 1) // max_resolution
-        downsampled = temp_array[::step_r, ::step_c]
-    else:
-        downsampled = temp_array
-    
+    # The canvas expects equally spaced pixels. Sample the containing cell
+    # at each pixel centre in physical coordinates, without blending across air films.
+    def indices(axis, count):
+        n = min(count, max_resolution)
+        edges = np.asarray(mesh[axis]) if mesh else np.arange(count + 1)
+        centres = edges[0] + (np.arange(n) + 0.5) * (edges[-1] - edges[0]) / n
+        return np.searchsorted(edges, centres, side="right") - 1
+
+    downsampled = temp_array[np.ix_(indices("y_coords", rows), indices("x_coords", cols))]
+
     # Round to 2 decimal places to reduce JSON size
     data = np.round(downsampled, 2).tolist()
     
@@ -101,6 +104,7 @@ def _simulate(request: SimulationRequest, progress_callback=None) -> SimulationR
         temp_max=results.get("temp_max"),
         heat_flux_interior=results.get("flux_int"),
         heat_flux_exterior=results.get("flux_ext"),
+        heat_flux_fixed=results.get("flux_fixed"),
         l2d=results.get("l2d"),
         reference_conductance=results.get("reference_conductance"),
         solver_iterations=results.get("iterations"),
@@ -110,7 +114,7 @@ def _simulate(request: SimulationRequest, progress_callback=None) -> SimulationR
         success=True,
         metrics=metrics,
         temperature_data=compress_temperature_data(
-            results["temp"], results["canvas_width"], results["canvas_height"]
+            results["temp"], results["canvas_width"], results["canvas_height"], mesh=results.get("mesh")
         ),
         measurements=results["measurements"],
     )

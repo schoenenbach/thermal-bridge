@@ -1109,6 +1109,17 @@
             ],
             "title": "Heat Flux Exterior"
           },
+          "heat_flux_fixed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heat Flux Fixed"
+          },
           "l2d": {
             "anyOf": [
               {

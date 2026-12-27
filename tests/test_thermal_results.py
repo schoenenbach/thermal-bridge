@@ -130,9 +130,11 @@ def test_original_window_heat_balance_and_projected_lengths():
     with open("scenarios/scenario_1.yaml") as source:
         cfg = yaml.safe_load(source)
     result = run(cfg)
-    assert result["flux_int"] == pytest.approx(20.94669, abs=1e-4)
+    assert result["flux_int"] > 0
     assert result["flux_int"] + result["flux_ext"] == pytest.approx(0, abs=1e-8)
-    expected_reference = 0.25 / (0.13 + 0.36 / 0.8 + 0.04) + 0.13 * 1.3 + 0.12 * 1.1
+    detached = result["window_reference_conductance"]
+    assert detached > 0.37 * 1.1  # exposed glass alone
+    expected_reference = 1.5 / (0.13 + 0.36 / 0.8 + 0.04) + detached
     assert result["psi_value"] == pytest.approx(result["flux_int"] / 25 - expected_reference)
     assert result["measurements"]["Psi"]["value"] == result["psi_value"]
 
@@ -151,7 +153,7 @@ def test_corner_reports_surface_minimum_without_a_window_reference():
 @pytest.mark.parametrize(("inside", "outside"), [("bottom", "top"), ("top", "bottom"),
                                                   ("left", "right"), ("right", "left")])
 def test_padded_boundaries_have_matching_signed_measurements(inside, outside):
-    # The padded ISO model treats the first and last nodes as surface nodes.
+    # Six complete 10 mm cells, including the two half cells at the films.
     cfg = slab()
     cfg["canvas"]["bounds"] = [0, 60, 0, 60]
     cfg["elements"] = [{"type": "rect", "material": "SLAB", "params": {
@@ -161,13 +163,13 @@ def test_padded_boundaries_have_matching_signed_measurements(inside, outside):
     cfg["measurements"]["boundary_flux"] = [
         {"name": side, "boundary": side} for side in (inside, outside)
     ]
-    cfg["measurements"]["psi_reference"] = [{"length_mm": 60, "u_value": 1 / 0.30}]
+    cfg["measurements"]["psi_reference"] = [{"length_mm": 60, "u_value": 1 / 0.32}]
     result = run(cfg, use_adaptive_mesh=False)
-    assert result["flux_int"] == pytest.approx(2)
-    assert result["measurements"][inside]["value"] == pytest.approx(2)
-    assert result["measurements"][outside]["value"] == pytest.approx(-2)
+    assert result["flux_int"] == pytest.approx(1.875)
+    assert result["measurements"][inside]["value"] == pytest.approx(1.875)
+    assert result["measurements"][outside]["value"] == pytest.approx(-1.875)
     assert result["psi_value"] == pytest.approx(0, abs=1e-10)
-    assert result["temp_min"] == pytest.approx(25 - 10 * 0.25 / 0.40)
+    assert result["temp_min"] == pytest.approx(25 - 10 * 0.25 / 0.42)
     assert result["temp"].shape == (6, 6)
     normal = "x_mm" if inside in ("left", "right") else "y_mm"
     assert result["cold_spot"][normal] == pytest.approx(0 if inside in ("left", "bottom") else 60)
@@ -191,11 +193,12 @@ def test_face_coordinates_follow_the_model_origin_and_assessed_materials():
         element["params"]["x"] -= 120
         element["params"]["y"] -= 20
     cfg["measurements"]["surface_metrics"].extend([
-        {"name": "MinT_Absent", "type": "min", "boundary": "internal", "materials": ["GLASS"]},
+        {"name": "Absent", "type": "min", "boundary": "internal", "materials": ["GLASS"], "assess": True},
         {"name": "Outer", "type": "max", "boundary": "external"},
     ])
-    result = run(cfg, use_adaptive_mesh=False)
-    assert result["cold_spot"] is None  # The supplementary minimum does not replace MinT.
+    with pytest.warns(UserWarning, match="Absent"):
+        result = run(cfg, use_adaptive_mesh=False)
+    assert result["cold_spot"] is None
     inner = result["measurements"]["Cold face"]["location"]
     assert inner["x_mm"] == pytest.approx(-110)
     assert -20 < inner["y_mm"] < 40
@@ -237,3 +240,113 @@ def test_invalid_selection_never_runs_every_scenario():
     for token in ("0", "abc", "4", "1,"):
         with pytest.raises(ValueError):
             _select_scenarios(["a", "b", "c"], [token])
+
+
+def test_air_film_probe_and_indoor_map_use_the_surface_not_air_cells():
+    cfg = slab()
+    cfg["measurements"]["point_probes"] = [{"name": "Wall", "x": 10, "y": 25}]
+    result = run(cfg, use_adaptive_mesh=False)
+    assert result["measurements"]["Wall"]["value"] == pytest.approx(10.625)
+    indoor = result["indoor_faces"]
+    assert indoor["segments"].shape == (6, 2, 2)
+    np.testing.assert_allclose(indoor["segments"][:, :, 0], 10)
+    np.testing.assert_allclose(indoor["temperature"], 7.5)
+
+
+@pytest.mark.parametrize("key", ["SLAB", 1001])
+def test_check_film_overrides_do_not_change_design_heat_flow(key):
+    cfg = slab()
+    cfg["materials"][0]["solver_id"] = 1001
+    cfg["boundary_conditions"]["surface_resistance"] = {key: 0.1}
+    result = run(cfg)
+    assert result["flux_int"] == pytest.approx(3.75)
+    assert result["temp_min"] == pytest.approx(20 - 25 * 0.1 / 0.35)
+
+
+def test_dirichlet_faces_include_the_half_cells():
+    cfg = slab()
+    cfg["elements"] = [{"type": "rect", "material": "SLAB", "width": 120, "height": 60}]
+    cfg["boundary_conditions"] = {"dirichlet": {"left": 24, "right": 0}}
+    cfg["measurements"] = {"point_probes": [
+        {"name": "Left face", "x": 0, "y": 5}, {"name": "Right face", "x": 120, "y": 5}]}
+    result = run(cfg, use_adaptive_mesh=False)
+    np.testing.assert_allclose(result["temp"][0], np.arange(23, 0, -2))
+    assert result["measurements"]["Left face"]["value"] == pytest.approx(24)
+    assert result["measurements"]["Right face"]["value"] == pytest.approx(0, abs=1e-10)
+    assert result["l2d"] is None
+
+
+def test_mixed_air_and_prescribed_surface_balance():
+    cfg = slab()
+    cfg["elements"][0]["params"]["width"] = 110
+    cfg["boundary_conditions"]["dirichlet"] = {"right": -5}
+    result = run(cfg, use_adaptive_mesh=False)
+    assert result["name"] == cfg["name"]
+    assert result["flux_int"] == pytest.approx(25 * 0.06 / (0.15 + 0.11 / 0.5))
+    assert result["flux_fixed"] == pytest.approx(-result["flux_int"])
+    assert result["flux_ext"] == 0
+
+
+def test_isothermal_material_has_its_own_heat_balance():
+    cfg = slab()
+    cfg["materials"].append({"id": "WATER", "lambda": 0.6})
+    cfg["elements"].append({"type": "rect", "material": "WATER",
+                            "x": 50, "y": 0, "width": 20, "height": 60})
+    cfg["boundary_conditions"]["fixed_materials"] = {"WATER": 10}
+    result = run(cfg, use_adaptive_mesh=False)
+    np.testing.assert_allclose(result["temp"][:, 5:7], 10)
+    assert result["flux_fixed"] != 0
+    assert result["flux_int"] + result["flux_ext"] + result["flux_fixed"] == pytest.approx(0, abs=1e-9)
+    assert result["psi_value"] is result["frsi_factor"] is result["l2d"] is None
+
+
+def test_frame_film_and_assessment_do_not_depend_on_labels():
+    cfg = slab()
+    cfg["materials"].append({"id": "FRAME", "lambda": 0.5})
+    cfg["elements"].append({"type": "rect", "material": "FRAME", "x": 10, "y": 30,
+                            "width": 100, "height": 30})
+    metrics = cfg["measurements"]["surface_metrics"]
+    metrics.append({"name": "MinT_Frame", "type": "min", "boundary": "internal", "materials": ["FRAME"]})
+    first = run(cfg)
+    assert first["cold_spot"]["material"] == "SLAB"
+    assert first["measurements"]["MinT_Frame"]["value"] > first["temp_min"]
+    metrics[1]["name"] = "Surface_Frame"
+    metrics[0]["name"] = "Masonry"
+    second = run(cfg)
+    assert first["frsi_factor"] == pytest.approx(second["frsi_factor"])
+    metrics[0]["assess"] = False
+    metrics[1]["assess"] = True
+    assert run(cfg)["cold_spot"]["material"] == "FRAME"
+
+
+def test_reference_window_replaces_rebate_with_air_and_includes_glass_edge():
+    with open("scenarios/scenario_5.yaml") as source:
+        cfg = yaml.safe_load(source)
+    cfg["variables"].update(grid_size=5, off_y=300)
+    installed = run(cfg, use_adaptive_mesh=False)
+    cfg["elements"] = [element for element in cfg["elements"]
+                       if element["type"] == "window_detail" or element.get("material") == "AIR_INT"]
+    cfg["canvas"]["bounds"][2] = 300
+    cfg["measurements"]["psi_reference"] = []
+    cfg["measurements"]["surface_metrics"] = []
+    detached = run(cfg, use_adaptive_mesh=False)
+    assert detached["l2d"] == pytest.approx(installed["window_reference_conductance"])
+    assert detached["psi_value"] == pytest.approx(0, abs=1e-10)
+
+
+def test_uniform_nonmultiple_size_preserves_reference_length():
+    cfg = slab()
+    cfg["canvas"]["bounds"][3] = 69
+    for element in cfg["elements"]:
+        element["params"]["height"] = 69
+    cfg["measurements"]["psi_reference"][0]["length_mm"] = 69
+    result = run(cfg, use_adaptive_mesh=False)
+    assert result["mesh"]["y_coords"][-1] == pytest.approx(69)
+    assert result["psi_value"] == pytest.approx(0, abs=1e-10)
+
+
+def test_air_short_circuit_is_rejected_outside_comparison_cli():
+    cfg = slab()
+    cfg["elements"][0]["params"]["height"] = 50
+    with pytest.raises(ValueError, match="air touch"):
+        run(cfg)

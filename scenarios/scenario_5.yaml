@@ -24,6 +24,10 @@ materials:
   - id: ALUMINUM
     lambda: 160.0
     color: "#CCCCCC"
+  - id: SPACER
+    lambda: 0.25
+    color: "#363636"
+    description: "Solid seal between aluminium channels"
   - id: CAVITY
     lambda: 0.25
     color: "#EEFFFF"
@@ -50,7 +54,7 @@ variables:
 
   # Offsets
   off_x: 50.0
-  off_y: 250.0
+  off_y: 1500.0  # wall extension to adiabatic cut
 
   # Canvas
   grid_size: 2.5
@@ -70,7 +74,7 @@ variables:
   x_win_outer: ${x_wall_ext} - ${win_pos}
   y_bottom: 0.0
   y_reveal: ${off_y}
-  y_top: ${y_reveal} + 250
+  y_top: ${y_reveal} + 500
   x_f_start: ${x_win_outer} - ${f_depth}
   y_sash_start: ${y_reveal} + ${f_width} - ${sash_overlap}
   y_sash_end: ${y_sash_start} + ${sash_width}
@@ -94,7 +98,7 @@ variable_info:
   reveal_ins_mm: { label: Reveal insulation, unit: mm, min: 0, max: "${y_finish} - ${taper_len} - ${y_bottom}" }
   ins_thick_max: { label: Facade insulation, unit: mm, min: "${ins_thick_min}" }
   ins_thick_min: { label: Taper end, unit: mm, min: 0 }
-  taper_len: { label: Taper length, unit: mm, min: 0 }
+  taper_len: { label: Taper length, unit: mm, min: "${reveal_ins_mm}" }
   grid_size: { label: Grid spacing, unit: mm }
 
 canvas:
@@ -106,24 +110,25 @@ boundary_conditions:
     internal: { T: 20.0, R: 0.13 }
     external: { T: -5.0, R: 0.04 }
     internal_check: { R: 0.25 }
+  surface_resistance: { FRAME: 0.13, GLASS: 0.13 }
 
 measurements:
+  reference_window: true  # same frame, sash and glass, adiabatic cut at the frame base
   psi_reference:
     - length_mm: "${y_reveal} - ${y_bottom}"
       layers_mm:
         WALL: ${wall_thick}
         INSULATION: ${ins_thick_max}
-    - { length_mm: "${y_sash_end} - ${y_reveal}", u_value: 1.3 }
-    - { length_mm: "${y_top} - ${y_sash_end}", u_value: 1.1 }
   surface_metrics:
     - {
         name: "MinT_Wall",
+        assess: true,
         type: min,
         boundary: internal,
         materials: [WALL, INSULATION, REVEAL_INS, CONCRETE, WOOD],
       }
-    - { name: "MinT_Frame", type: min, boundary: internal, materials: [FRAME] }
-    - { name: "MinT_Glass", type: min, boundary: internal, materials: [GLASS] }
+    - { name: "MinT_Frame", type: min, boundary: internal, assess: false, materials: [FRAME] }
+    - { name: "MinT_Glass", type: min, boundary: internal, assess: false, materials: [GLASS] }
 
   derived:
     - { name: "Psi", formula: psi_value }
@@ -232,8 +237,6 @@ elements:
       sash_recess: ${sash_recess}
       glass_thickness: ${glass_thick}
       y_top: ${y_top}
-      mat_frame_lambda: 0.13
-      mat_glass_lambda: 0.0325
 
   # 8. Shutter rails, 3 mm clear of the finished rebate
   # Outer Alu
@@ -255,12 +258,12 @@ elements:
       y: ${y_rail} + 2
       width: 18.0
       height: 49.0
+      cavity_emissivity: 0.9  # assumed unventilated, horizontal heat flow
 
   # Seal (1mm)
   - type: rect
     name: "ISG_Seal"
-    material: AIR_EXT # EPDM/Spacer
-    lambda: 0.25
+    material: SPACER
     params:
       x: ${x_win_outer} + 22
       y: ${y_rail}
@@ -285,3 +288,4 @@ elements:
       y: ${y_rail} + 2
       width: 18.0
       height: 49.0
+      cavity_emissivity: 0.9  # assumed unventilated, horizontal heat flow

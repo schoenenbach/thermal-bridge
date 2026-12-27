@@ -153,3 +153,22 @@ def test_preview_data_method():
     
     print(f"Preview stats: {stats}")
 
+
+
+def test_metre_and_millimetre_drawings_produce_the_same_geometry():
+    import io
+    import ezdxf
+    from ezdxf import units
+
+    def preview(unit, width, height):
+        doc = ezdxf.new(units=unit)
+        doc.modelspace().add_lwpolyline([(0, 0), (width, 0), (width, height), (0, height)],
+                                       close=True)
+        stream = io.StringIO()
+        doc.write(stream)
+        return DXFImporter(io.BytesIO(stream.getvalue().encode())).get_preview_data({"0": "WALL"})
+
+    millimetres = preview(units.MM, 360, 1000)
+    metres = preview(units.M, 0.36, 1)
+    assert millimetres["stats"]["total_area_mm2"] == pytest.approx(360000)
+    assert metres["polygons"] == millimetres["polygons"]

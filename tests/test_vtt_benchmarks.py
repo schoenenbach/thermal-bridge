@@ -40,7 +40,6 @@ from backend.core.mold_analysis import (
     simulate_mould_index,
     get_mould_risk_rating,
     VTT_K1_FACTORS,
-    VTT_K2_FACTORS,
     VTT_MMAX
 )
 
@@ -351,3 +350,10 @@ class TestVTTBenchmarkValidation:
         
         assert result_25c.mould_index > result_10c.mould_index, \
             "Growth at 25°C should exceed growth at 10°C"
+
+
+def test_growth_stops_at_climate_dependent_maximum():
+    # Sensitive material, RHcrit = 80%, RH = 90%, Mmax = 0.3 + 6*0.5 - 0.5²
+    assert calculate_mould_growth_rate(20, 0.9, 3.05) == pytest.approx(0)
+    assert calculate_mould_growth_rate(20, 0.9, 6) == 0
+    assert calculate_mould_growth_rate(20, 0.95, 3.05) > 0

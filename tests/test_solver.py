@@ -148,7 +148,21 @@ def test_sparse_matrix_matches_local_heat_balance(shape):
                 link = g[min(y, v), min(x, u)]
                 expected[i, v * cols + u] = -link
                 expected[i, i] += link
-        if expected[i, i] == 0:
-            expected[i, i] = 1
     np.testing.assert_allclose(matrix.toarray(), expected)
     np.testing.assert_array_equal(rhs.reshape(shape), fixed * values)
+
+
+def test_unanchored_conducting_component_is_rejected():
+    field = np.zeros((1, 4))
+    gh = np.array([[1., 0., 1., 0.]])
+    mask = np.array([[True, False, False, False]])
+    with pytest.raises(ValueError, match="isolated"):
+        solve(field, gh, field, mask, field)
+
+
+def test_native_sor_fails_on_exhausted_iteration_budget():
+    field = np.zeros((1, 4))
+    mask = np.array([[True, False, False, True]])
+    with pytest.raises(RuntimeError, match="converge"):
+        solve(field, np.ones_like(field), field, mask, np.array([[20., 0., 0., -5.]]),
+              backend="sor", max_iter=1)

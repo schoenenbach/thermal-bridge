@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Any, List, Tuple
 from backend.core.simulation_engine import solve_scenario
+from backend.core.declarative_geometry import DeclarativeGeometry
 
 def get_nested_value(data: Dict[str, Any], path: str, sep: str = '.') -> Any:
     """Get value from nested dictionary using dot notation path."""
@@ -66,7 +67,8 @@ def set_nested_value(data: Dict[str, Any], path: str, value: Any, sep: str = '.'
 def flatten_dict(d: Dict[str, Any], parent_key: str = '', sep: str = '.') -> Dict[str, Any]:
     """Flatten a nested dictionary efficiently, handling lists as indices."""
     items = []
-    for k, v in d.items():
+    for k, v in (d.items() if isinstance(d, dict) else enumerate(d)):
+        k = str(k)
         new_key = f"{parent_key}{sep}{k}" if parent_key else k
         if isinstance(v, dict):
             items.extend(flatten_dict(v, new_key, sep=sep).items())
@@ -80,6 +82,30 @@ def flatten_dict(d: Dict[str, Any], parent_key: str = '', sep: str = '.') -> Dic
         else:
             items.append((new_key, v))
     return dict(items)
+
+def _model_inputs(geom):
+    """Fingerprint the physical calculation independently of output definitions."""
+    shapes = [(s.material_id, s.lambda_w_mk, [(p.x, p.y) for p in s.points])
+              for s in geom.get_regions()]
+    return geom.model.canvas, geom.model.boundary_conditions, geom.model.refinement_zones, shapes
+
+
+def validate_sweep_axis(source, base, path, values):
+    """Reject controls that only change the reference, labels or measurements."""
+    try:
+        original = get_nested_value(source, path)
+    except (KeyError, ValueError) as exc:
+        raise ValueError(f"Unknown parameter {path!r}") from exc
+    if type(original) not in (int, float):
+        raise ValueError(f"{path} must be a numeric input")
+    trial = copy.deepcopy(source)
+    different = next((v for v in values if v != original), original + 1)
+    set_nested_value(trial, path, float(different))
+    # Cross-variable bounds are checked on each complete combination.
+    trial.pop("variable_info", None)
+    if _model_inputs(DeclarativeGeometry(trial, strict=True)) == _model_inputs(base):
+        raise ValueError(f"{path} does not change the geometry, materials, mesh or boundaries")
+
 
 def _worker_run_scenario(args: Tuple[Dict[str, Any], str, float]) -> Dict[str, Any]:
     """Worker function to run a single simulation."""
@@ -119,9 +145,19 @@ class BatchSimulator:
 
     def get_optimizable_parameters(self) -> Dict[str, Any]:
         """Return a flat dictionary of parameters that can be optimized."""
-        # We filter for only numeric types (int, float) as they are sweepable
-        flat = flatten_dict(self.base_config)
-        return {k: v for k, v in flat.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        base = DeclarativeGeometry(self.base_config, strict=True)
+        parameters = {}
+        for path, number in flatten_dict(self.base_config).items():
+            if type(number) not in (int, float) or path.startswith(("measurements.", "variable_info.")):
+                continue
+            if path.endswith(".solver_id"):
+                continue
+            try:
+                validate_sweep_axis(self.base_config, base, path, [number * 1.01 if number else 0.1])
+            except (ValueError, ArithmeticError):
+                continue
+            parameters[path] = number
+        return parameters
 
     def run_sweep(self, param_path: str, start: float, end: float, step: float) -> pd.DataFrame:
         """Run a parameter sweep."""
@@ -138,6 +174,8 @@ class BatchSimulator:
         except Exception as e:
              raise ValueError(f"Invalid range generation: {e}")
 
+        base = DeclarativeGeometry(self.base_config, strict=True)
+        validate_sweep_axis(self.base_config, base, param_path, values)
         # Prepare tasks
         tasks = [(self.base_config, param_path, val) for val in values]
         

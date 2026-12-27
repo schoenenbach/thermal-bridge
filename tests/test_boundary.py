@@ -26,7 +26,6 @@ from backend.core.boundary import (
     calculate_surface_conductance,
     apply_film_coefficients,
     pad_domain_for_convective_bc,
-    apply_convective_boundary_conductances,
     BoundaryConditionAssembler,
 )
 from backend.core.geometry import MaterialID

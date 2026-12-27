@@ -137,6 +137,10 @@ class TestVaporPressureProfile:
         # This is a classic condensation-prone assembly
         # Vapor can get into the cold zone easily but not escape
         # Check that vapor pressures and saturation pressures are calculated
+        assert result.has_condensation
+        assert result.condensation_risk[2]
+        assert result.vapor_pressures[1] == pytest.approx(result.vapor_pressures[0])
+        assert result.vapor_pressures[2] == pytest.approx(1129.9153, abs=0.01)
         assert len(result.vapor_pressures) == 5
         assert len(result.saturation_pressures) == 5
         

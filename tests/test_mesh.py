@@ -100,3 +100,16 @@ def test_adaptive_mesh_refinement():
     # Check outside zone (0-40), should be default 10mm
     mask_out = (mesh.xc < 39)
     assert np.allclose(mesh.dx_array[mask_out], 10.0)
+
+
+def test_automatic_refinement_at_edges_and_explicit_priority():
+    geom = MockGeometry()
+    geom.zones = [
+        RefinementZone(0, 100, 0, 50, 1, priority=-1, grading=1.25),
+        RefinementZone(40, 60, 0, 50, 5, priority=0),
+    ]
+    mesh = AdaptiveMesh(geom)
+    mesh.generate()
+    assert 0 < mesh.dx_array[0] <= 1
+    assert np.allclose(mesh.dx_array[(mesh.xc > 40) & (mesh.xc < 60)], 5)
+    assert np.all(np.diff(mesh.x_coords) > 0)

@@ -33,7 +33,7 @@ import matplotlib.pyplot as plt
 from io import BytesIO
 from typing import Tuple, Dict, Optional, Union, BinaryIO
 
-from backend.core.boundary import get_interface_mask
+from backend.core.boundary import interface_faces
 from backend.core.config import TEMP_INT, TEMP_EXT, RSI_WALL
 
 # --- C++ Library Loading ---
@@ -90,42 +90,12 @@ def calculate_conductances(cond: np.ndarray,
     if np.isscalar(dy_array) or dy_array.ndim == 0:
         dy_array = np.full(cond.shape[0], float(dy_array))
     
-    # Horizontal Conductance (between (i,j) and (i,j+1))
-    # Series resistance: R_tot = R_left + R_right = (dx_L/2)/(k_L*dy) + (dx_R/2)/(k_R*dy)
-    # G = 1/R_tot = (2*dy) / (dx_L/k_L + dx_R/k_R)
-    
-    k_curr = cond
-    k_right = np.roll(cond, -1, axis=1)
-    
-    dx_curr = dx_array # (nx,)
-    dx_right = np.roll(dx_array, -1)
-    
-    # Broadcast dx to 2D
-    dx_curr_2d = dx_curr[None, :]
-    dx_right_2d = dx_right[None, :]
-    
-    # Denominator term: (dx_L/k_L + dx_R/k_R)
-    # Add epsilon to k to avoid div by zero (though k shouldn't be 0)
-    denom_h = (dx_curr_2d / (k_curr + 1e-12)) + (dx_right_2d / (k_right + 1e-12))
-    
-    Gh = (2 * dy_array[:, None]) / (denom_h + 1e-12)
-
-    # Vertical Conductance (between (i,j) and (i+1,j))
-    # Series resistance: R_tot = R_up + R_down = (dy_U/2)/(k_U*dx) + (dy_D/2)/(k_D*dx)
-    # G = 1/R_tot = (2*dx) / (dy_U/k_U + dy_D/k_D)
-    
-    k_down = np.roll(cond, -1, axis=0)
-    
-    dy_curr = dy_array # (ny,)
-    dy_down = np.roll(dy_array, -1)
-    
-    dy_curr_2d = dy_curr[:, None]
-    dy_down_2d = dy_down[:, None]
-    
-    denom_v = (dy_curr_2d / (k_curr + 1e-12)) + (dy_down_2d / (k_down + 1e-12))
-    
-    Gv = (2 * dx_array[None, :]) / (denom_v + 1e-12)
-    
+    if any(not np.all(np.isfinite(v) & (v > 0)) for v in (dx_array, dy_array, cond)):
+        raise ValueError("Cell sizes and conductivities must be finite and positive")
+    rx = dx_array[None, :] / cond
+    ry = dy_array[:, None] / cond
+    Gh = 2 * dy_array[:, None] / (rx + np.roll(rx, -1, axis=1))
+    Gv = 2 * dx_array[None, :] / (ry + np.roll(ry, -1, axis=0))
     return Gh, Gv
 
 
@@ -152,7 +122,7 @@ def calculate_conductances_uniform(cond: np.ndarray) -> Tuple[np.ndarray, np.nda
 
 # --- Sparse Matrix Assembly ---
 from scipy import sparse
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import factorized, spsolve
 
 
 def build_sparse_system(Gh: np.ndarray, 
@@ -191,7 +161,7 @@ def build_sparse_system(Gh: np.ndarray,
     diagonal[:, :-1] += Gh[:, :-1]
     diagonal[1:, :] += Gv[:-1, :]
     diagonal[:-1, :] += Gv[:-1, :]
-    diagonal[fixed | (diagonal <= 0)] = 1.0
+    diagonal[fixed] = 1.0
 
     # In row-major order horizontal neighbours are one entry apart and
     # vertical neighbours are cols entries apart. Keep fixed columns in
@@ -210,6 +180,20 @@ def build_sparse_system(Gh: np.ndarray,
     matrix = sparse.diags(list(bands.values()), list(bands), shape=(n, n), format="csr")
     rhs = np.where(fixed, fixed_values, 0.0).ravel()
     return matrix, rhs
+
+
+def _check_stationary_anchors(Gh, Gv, fixed_mask, matrix=None):
+    """Every conductive component needs at least one prescribed temperature."""
+    fixed = np.asarray(fixed_mask, dtype=bool)
+    if not fixed.any():
+        raise ValueError("Stationary model needs a fixed temperature or air boundary")
+    if np.all(Gh[:, :-1] > 0) and np.all(Gv[:-1, :] > 0):
+        return
+    if matrix is None:
+        matrix, _ = build_sparse_system(Gh, Gv, fixed, np.zeros_like(Gh))
+    count, labels = sparse.csgraph.connected_components(matrix, directed=False)
+    if np.unique(labels[fixed.ravel()]).size != count:
+        raise ValueError("A thermally isolated region has no fixed temperature or air boundary")
 
 
 def solve_sparse(Gh: np.ndarray,
@@ -241,6 +225,7 @@ def solve_sparse(Gh: np.ndarray,
     
     t0 = time.perf_counter()
     A, b = build_sparse_system(Gh, Gv, fixed_mask, fixed_values)
+    _check_stationary_anchors(Gh, Gv, fixed_mask, A)
     t_build = time.perf_counter() - t0
     
     if verbose:
@@ -248,6 +233,8 @@ def solve_sparse(Gh: np.ndarray,
     
     t0 = time.perf_counter()
     T_flat = spsolve(A, b)
+    if not np.all(np.isfinite(T_flat)):
+        raise RuntimeError("Stationary solution contains non-finite temperatures")
     t_solve = time.perf_counter() - t0
     
     if verbose:
@@ -425,6 +412,7 @@ def solve(temp: np.ndarray,
         import warnings
         warnings.warn(f"Unknown backend '{backend}', falling back to 'sor'")
     
+    _check_stationary_anchors(Gh, Gv, fixed_mask)
     lib = get_solver_lib()
     
     arrays = _native_grid(temp, Gh, Gv, fixed_mask, fixed_values)
@@ -443,10 +431,64 @@ def solve(temp: np.ndarray,
         if diff < tol:
             if verbose:
                 print(f"  Converged in {step} iterations (diff={diff:.2e})")
-            break
-    
+            return arrays[0][1:-1, 1:-1].copy()
+    raise RuntimeError(f"SOR failed to converge in {max_iter} iterations")
 
-    return arrays[0][1:-1, 1:-1].copy()
+
+class TransientSolver:
+    """Implicit Euler for fixed links and reservoirs, with a reusable direct fallback."""
+
+    def __init__(self, Gh, Gv, capacitance, fixed_mask, fixed_values):
+        self.fixed = np.asarray(fixed_mask, dtype=bool)
+        self.values = fixed_values
+        self.gh, self.gv = Gh, Gv
+        self.capacity = np.where(self.fixed, 0.0, capacitance)
+        if not np.all(np.isfinite(self.capacity) & (self.capacity >= 0)):
+            raise ValueError("Invalid thermal capacitance")
+        self.matrix, self.rhs = build_sparse_system(Gh, Gv, self.fixed, fixed_values)
+        self.direct_dt = None
+        self.direct = None
+
+    def _balanced(self, field, previous, dt, tol):
+        # The free rows contain outgoing conduction. The inward flux at
+        # reservoirs must equal the total rate of heat storage.
+        storage = self.capacity * (field - previous) / dt
+        residual = self.matrix @ field.ravel() - self.rhs + storage.ravel()
+        incoming = heat_flow_from_mask(field, self.gh, self.gv, self.fixed)
+        scale = max(1.0, abs(incoming), np.abs(storage).sum())
+        return (np.max(np.abs(residual)) <= tol and
+                abs(storage.sum() - incoming) <= tol * scale)
+
+    def advance(self, previous, dt, *, guess=None, max_iter=100, tol=1e-4, omega=1.0):
+        if not (0 < dt < np.inf and tol > 0 and max_iter >= 1):
+            raise ValueError("Invalid time step, tolerance or iteration limit")
+        if previous.shape != self.capacity.shape:
+            raise ValueError("Temperatures and capacitance must share the same grid")
+        # A small temperature update alone can hide a large heat imbalance
+        # at a highly conductive metal link.
+        limit = max(1e-9, min(tol, 1e-7))
+        if self.direct_dt != dt:
+            lib = get_solver_lib()
+            arrays = _native_grid(previous if guess is None else guess, self.gh, self.gv,
+                                  self.fixed, self.values)
+            old = np.pad(np.asarray(previous, dtype=np.float64, order="C"), 1)
+            cap = np.pad(np.asarray(self.capacity, dtype=np.float64, order="C"), 1)
+            pointers = tuple(_pointer(a) for a in (arrays[0], old, *arrays[1:3], cap, *arrays[3:]))
+            for start in range(0, max_iter, 25):
+                count = min(25, max_iter - start)
+                diff = lib.solve_transient_step(*pointers, *old.shape, count, dt, omega)
+                if diff < tol:
+                    field = arrays[0][1:-1, 1:-1]
+                    if self._balanced(field, previous, dt, limit):
+                        return field.copy()
+
+            self.direct = factorized((self.matrix + sparse.diags(self.capacity.ravel() / dt)).tocsc())
+            self.direct_dt = dt
+        rhs = self.rhs + (self.capacity * previous / dt).ravel()
+        field = self.direct(rhs).reshape(previous.shape)
+        if not self._balanced(field, previous, dt, limit):
+            raise RuntimeError("Implicit time step failed the local or global heat balance")
+        return field
 
 
 def solve_transient(temp_current: np.ndarray,
@@ -485,20 +527,12 @@ def solve_transient(temp_current: np.ndarray,
     if temp_current.shape != temp_prev.shape or temp_current.shape != capacitance.shape:
         raise ValueError("Temperatures and capacitance must share the same grid")
 
-    lib = get_solver_lib()
-    field, gh, gv, mask, values = _native_grid(temp_current, Gh, Gv, fixed_mask, fixed_values)
-    previous = np.pad(np.asarray(temp_prev, dtype=np.float64, order="C"), 1)
-    capacity = np.pad(np.asarray(capacitance, dtype=np.float64, order="C"), 1)
-    pointers = tuple(_pointer(a) for a in (field, previous, gh, gv, capacity, mask, values))
-    for step in range(steps):
-        if step:
-            previous[:] = field
-        for start in range(0, max_iter, 25):
-            count = min(25, max_iter - start)
-            diff = lib.solve_transient_step(*pointers, *field.shape, count, dt, omega)
-            if diff < tol:
-                break
-    return field[1:-1, 1:-1].copy()
+    solver = TransientSolver(Gh, Gv, capacitance, fixed_mask, fixed_values)
+    for _ in range(steps):
+        temp_current = solver.advance(temp_prev, dt, guess=temp_current, max_iter=max_iter,
+                                      tol=tol, omega=omega)
+        temp_prev = temp_current
+    return temp_current
 
 
 # --- Psi / fRsi Calculation ---
@@ -518,7 +552,7 @@ def heat_flow_from_mask(temp: np.ndarray, Gh: np.ndarray, Gv: np.ndarray,
 
 
 def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistance,
-                         *, origin_mm=None):
+                         *, origin_mm=None, cond=None, segments=False):
     """Return solid-face temperatures, material IDs and face lengths in metres.
 
     Use the actual solved link heat flow to recover the temperature drop
@@ -530,21 +564,16 @@ def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistanc
     if origin_mm is not None:
         x_edges = origin_mm[0] + np.r_[0., np.cumsum(dx_m * 1000)]
         y_edges = origin_mm[1] + np.r_[0., np.cumsum(dy_m * 1000)]
-        xs, ys = [], []
-    for side in ("left", "right", "down", "up"):
-        y, x = get_interface_mask(grid_map, air_mask, side)
-        if side in ("left", "right"):
-            area = dy_m[y]
-            g = Gh[y, x]
-            air = y, x + (side == "right")
-            solid = y, x + (side == "left")
-        else:
-            area = dx_m[x]
-            g = Gv[y, x]
-            air = y + (side == "up"), x
-            solid = y + (side == "down"), x
+        xs, ys, lines = [], [], []
+    for side, (y, x), air, solid, area, depth in interface_faces(grid_map, air_mask, dx_m, dy_m):
+        g = Gh[y, x] if side in ("left", "right") else Gv[y, x]
         q = g * (temp[air] - temp[solid])
-        temperatures.append(temp[air] - q * resistance / area)
+        # Reconstruct from the solid. This automatically uses the film actually
+        # applied on this face, including material and side-specific overrides.
+        if cond is not None:
+            temperatures.append(temp[solid] + q * depth / (2 * cond[solid] * area))
+        else:
+            temperatures.append(temp[air] - q * resistance / area)
         materials.append(grid_map[solid])
         lengths.append(area)
         if origin_mm is not None:
@@ -554,10 +583,46 @@ def surface_temperatures(temp, Gh, Gv, grid_map, air_mask, dx_m, dy_m, resistanc
             else:
                 xs.append((x_edges[x] + x_edges[x + 1]) / 2)
                 ys.append(y_edges[y + 1])
+            if segments:
+                half = area * 500
+                dx, dy = (0, half) if side in ("left", "right") else (half, 0)
+                lines.append(np.column_stack((xs[-1] - dx, ys[-1] - dy,
+                                              xs[-1] + dx, ys[-1] + dy)).reshape(-1, 2, 2))
     values = np.concatenate(temperatures), np.concatenate(materials), np.concatenate(lengths)
     if origin_mm is None:
         return values
-    return (*values, np.concatenate(xs), np.concatenate(ys))
+    values = (*values, np.concatenate(xs), np.concatenate(ys))
+    return (*values, np.concatenate(lines)) if segments else values
+
+
+def detached_window_conductance(cond, dx, dy, window, indoor, rsi, rse):
+    """Solve the detached horizontal window section at a unit air temperature drop.
+
+    Cut adiabatically at the frame base and the far glass edge. Preserve
+    room air, replace the exterior reveal, rails and insulation by outdoor
+    air, and retain the actual frame, sash and glass cells on the same mesh.
+    """
+    from backend.core.geometry import MaterialID
+    from backend.core.boundary import apply_film_coefficients
+
+    rows, cols = np.nonzero(window)
+    if not rows.size:
+        raise ValueError("Window reference requires a frame or glazing")
+    ys = slice(rows.min(), rows.max() + 1)
+    xs = slice(max(0, cols.min() - 1), cols.max() + 2)
+    solid, inside = window[ys, xs], indoor[ys, xs]
+    grid = np.where(solid, MaterialID.FRAME, np.where(inside, MaterialID.AIR_INT, MaterialID.AIR_EXT))
+    if not solid.any(axis=1).all() or solid[:, [0, -1]].any():
+        raise ValueError("Window reference needs a continuous section with air space on both sides")
+    k = cond[ys, xs]
+    gh, gv = calculate_conductances(k, dx[xs], dy[ys])
+    apply_film_coefficients(gh, gv, grid, k, dx[xs], dy[ys],
+                            {MaterialID.AIR_INT: rsi, MaterialID.AIR_EXT: rse})
+    field = solve_sparse(gh, gv, ~solid, inside.astype(float), verbose=False)
+    conductance = heat_flow_from_mask(field, gh, gv, inside)
+    if conductance <= 0:
+        raise ValueError("The reference window needs both interior and exterior exposure")
+    return conductance
 
 
 def reference_conductance(components, conductivities, rsi, rse):

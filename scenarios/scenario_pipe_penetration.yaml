@@ -1,5 +1,5 @@
 name: "Pipe Penetration: Floor to Cellar (Renovated)"
-description: "Thermal bridge analysis: Cold water pipe through floor to unheated cellar. Post-renovation with PIR insulation and floor heating."
+description: "2D section through a cold water pipe at 10 °C. Floor heating off. Three reservoirs, flows per metre."
 
 # Material Definitions
 materials:
@@ -111,19 +111,9 @@ boundary_conditions:
     internal: { T: 20.0, R: 0.17 } # Floor Rsi
     external: { T: 7.5, R: 0.17 } # Cellar (treated as external)
     internal_check: { R: 0.25 }
-  # Note: Pipe water at ~10°C will be handled as a material with fixed temp boundary
+  fixed_materials: { WATER: 10.0 }
 
 measurements:
-  # Undisturbed floor over the same width, per metre of this 2D section.
-  psi_reference:
-    - length_mm: ${model_width}
-      layers_mm:
-        BRICK: ${t_vault}
-        SAND_FILL: ${t_sand}
-        CONCRETE: ${t_concrete_old}
-        PIR: ${t_pir}
-        SCREED_HEATING: ${t_screed}
-        WOOD_FLOOR: ${t_wood}
   surface_metrics:
     - {
         name: "MinT_Floor",
@@ -132,7 +122,7 @@ measurements:
         materials: [WOOD_FLOOR, SCREED_HEATING, PIR],
       }
   derived:
-    - { name: "Psi", formula: psi_value }
+    # Request the surface check. fRsi itself is undefined with three reservoirs.
     - { name: "fRsi", formula: frsi }
 
 # Named points for complex shapes
@@ -315,7 +305,7 @@ elements:
       height: 1385.0 # -500 to 885 (total 1385mm)
 
   # === WATER INSIDE PIPE ===
-  # Modeled as a material (actual temp boundary would need special handling)
+  # Isothermal supply. The three boundary temperatures preclude a two-air Ψ.
   - type: rect
     name: "Water Column"
     material: WATER

@@ -72,3 +72,12 @@ def test_interpolation_logic():
 
 if __name__ == "__main__":
     test_interpolation_logic()
+
+
+def test_api_resamples_adaptive_cells_by_physical_extent():
+    from backend.app.routes.simulation import compress_temperature_data
+    field = np.array([[10., 20., 30., 40.]])
+    mesh = {"x_coords": [10, 11, 12, 30, 50], "y_coords": [-10, 0]}
+    image = compress_temperature_data(field, 40, 10, mesh=mesh)
+    assert image.data == [[30, 30, 40, 40]]
+    assert image.temp_min == 10

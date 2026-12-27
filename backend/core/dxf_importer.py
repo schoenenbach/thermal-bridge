@@ -19,6 +19,8 @@ Extracts 2D geometry from DXF files for use in thermal simulation scenarios.
 """
 
 import ezdxf
+from ezdxf import units
+from shapely.affinity import scale
 from typing import Dict, List, Any, Tuple, Optional
 import logging
 import math
@@ -41,6 +43,8 @@ class DXFImporter:
             try:
                 self.doc = ezdxf.readfile(tmp_path)
                 self.msp = self.doc.modelspace()
+                # Legacy unitless drawings use the project's millimetre convention.
+                self.mm_per_unit = units.conversion_factor(self.doc.units, units.MM) if self.doc.units else 1.0
             finally:
                 if os.path.exists(tmp_path):
                     os.remove(tmp_path)
@@ -170,6 +174,13 @@ class DXFImporter:
                 )
                 if len(pts) > 1:
                     lines_by_mat[material_id].append(LineString(pts))
+
+        # Normalize before snapping, area filtering, simplification and rounding.
+        if self.mm_per_unit != 1.0:
+            for groups in (raw_polys_by_mat, lines_by_mat):
+                for material, shapes in groups.items():
+                    groups[material] = [scale(shape, self.mm_per_unit, self.mm_per_unit, origin=(0, 0))
+                                        for shape in shapes]
 
         # 2. Process Lines -> Polygons (Stitching)
         for mat_id, lines in lines_by_mat.items():

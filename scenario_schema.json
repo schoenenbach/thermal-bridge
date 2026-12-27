@@ -24,6 +24,14 @@
           "title": "Dirichlet",
           "type": "object"
         },
+        "fixed_materials": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Isothermal material reservoirs in \u00b0C",
+          "title": "Fixed Materials",
+          "type": "object"
+        },
         "adiabatic": {
           "description": "Adiabatic boundary names",
           "items": {
@@ -54,7 +62,7 @@
           "additionalProperties": {
             "type": "number"
           },
-          "description": "Surface resistance overrides by material ID (can be int or string)",
+          "description": "Interior check-film overrides by solid material ID in m\u00b2 K/W",
           "title": "Surface Resistance",
           "type": "object"
         }
@@ -264,8 +272,37 @@
           "title": "Id",
           "type": "string"
         },
+        "density": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Density in kg/m\u00b3",
+          "title": "Density"
+        },
+        "heat_capacity": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Specific heat in J/(kg K)",
+          "title": "Heat Capacity"
+        },
         "lambda": {
           "description": "Thermal conductivity in W/(m*K)",
+          "exclusiveMinimum": 0,
           "title": "Lambda",
           "type": "number"
         },
@@ -330,6 +367,12 @@
           },
           "title": "Boundary Flux",
           "type": "array"
+        },
+        "reference_window": {
+          "default": false,
+          "description": "Add the detached frame and glass conductance to the 1D reference",
+          "title": "Reference Window",
+          "type": "boolean"
         },
         "psi_reference": {
           "items": {
@@ -467,12 +510,14 @@
           "type": "number"
         },
         "target_dx": {
+          "exclusiveMinimum": 0,
           "title": "Target Dx",
           "type": "number"
         },
         "target_dy": {
           "anyOf": [
             {
+              "exclusiveMinimum": 0,
               "type": "number"
             },
             {
@@ -489,6 +534,7 @@
         },
         "grading": {
           "default": 1.0,
+          "minimum": 1,
           "title": "Grading",
           "type": "number"
         }
@@ -541,6 +587,19 @@
           ],
           "default": null,
           "title": "Materials"
+        },
+        "assess": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Include this indoor minimum in fRsi. Defaults to building surfaces.",
+          "title": "Assess"
         }
       },
       "required": [
@@ -644,7 +703,7 @@
       "type": "object"
     }
   },
-  "description": "Configuration schema for thermal bridge simulations. Defines geometry, materials, boundary conditions, and measurement specifications.",
+  "description": "Root scenario definition.\n\nA scenario defines a complete thermal simulation including geometry,\nmaterials, boundary conditions, and measurement specifications.",
   "properties": {
     "schema_version": {
       "default": "1.0",
@@ -761,7 +820,6 @@
     "canvas",
     "elements"
   ],
-  "title": "Thermal Bridge Scenario",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "title": "Scenario",
+  "type": "object"
 }

@@ -78,6 +78,32 @@ def calculate_surface_humidity(temp_surf: np.ndarray,
     return rh_surf
 
 
+def plot_indoor_humidity(faces, temp_air, rh_air):
+    """Plot only exposed indoor face segments, including both sides of corners."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Patch
+
+    rh = calculate_surface_humidity(faces["temperature"], temp_air, rh_air)
+    if not rh.size:
+        raise ValueError("No indoor surfaces available")
+    colors = ["#187447", "#dfa627", "#c8342b", "#6336a1"]
+    labels = ["< 70%", "70–80%", "80–100%", "≥ 100% (condensation)"]
+    levels = np.searchsorted([0.7, 0.8, 1.0], rh, side="right")
+    fig, ax = plt.subplots(figsize=(8, 7))
+    ax.add_collection(LineCollection(faces["segments"], colors=np.array(colors)[levels],
+                                     linewidths=3, capstyle="butt"))
+    ax.autoscale()
+    ax.set_aspect("equal", adjustable="box")
+    ax.set(xlabel="x [mm]", ylabel="y [mm]", title="Indoor surface relative humidity")
+    ax.legend(handles=[Patch(color=c, label=l) for c, l in zip(colors, labels)],
+              loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=2)
+    buf = BytesIO()
+    fig.savefig(buf, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
 def plot_mold_risk_map(rh_grid: np.ndarray,
                        width_mm: float,
                        height_mm: float,
@@ -241,20 +267,28 @@ VTT_K1_FACTORS = {
     MouldSensitivity.RESISTANT: 0.033,
 }
 
-VTT_K2_FACTORS = {
-    MouldSensitivity.VERY_SENSITIVE: 1.0,
+VTT_K1_AFTER_ONSET = {
+    MouldSensitivity.VERY_SENSITIVE: 2.0,
     MouldSensitivity.SENSITIVE: 0.386,
     MouldSensitivity.MEDIUM_RESISTANT: 0.097,
     MouldSensitivity.RESISTANT: 0.014,
 }
 
-# Maximum mould index for each sensitivity class
-VTT_MMAX = {
-    MouldSensitivity.VERY_SENSITIVE: 6.0,
-    MouldSensitivity.SENSITIVE: 6.0,
-    MouldSensitivity.MEDIUM_RESISTANT: 3.0,
-    MouldSensitivity.RESISTANT: 1.0,
+# Growth coefficients from Berger et al., Table 1 and Eq. 2.3
+# https://arxiv.org/pdf/1804.02992#page=8
+VTT_LIMIT_COEFFICIENTS = {
+    MouldSensitivity.VERY_SENSITIVE: (1.0, 7.0, -2.0),
+    MouldSensitivity.SENSITIVE: (0.3, 6.0, -1.0),
+    MouldSensitivity.MEDIUM_RESISTANT: (0.0, 5.0, -1.5),
+    MouldSensitivity.RESISTANT: (0.0, 3.0, -1.0),
 }
+VTT_MMAX = {key: sum(coeffs) for key, coeffs in VTT_LIMIT_COEFFICIENTS.items()}
+
+
+def _growth_limit(rh, critical, sensitivity):
+    a, b, c = VTT_LIMIT_COEFFICIENTS[sensitivity]
+    fraction = (min(rh, 1.0) - critical) / (1.0 - critical)
+    return a + b * fraction + c * fraction ** 2
 
 
 def calculate_critical_rh(
@@ -338,45 +372,15 @@ def calculate_mould_growth_rate(
         # Return decline rate
         return _calculate_decline_rate(M, T, RH, sensitivity)
     
-    # Get sensitivity factors
-    k1 = VTT_K1_FACTORS[sensitivity]
-    k2 = VTT_K2_FACTORS[sensitivity]
-    M_max = VTT_MMAX[sensitivity]
-    
-    # Time to reach M=1 under favorable conditions (weeks)
-    # From Hukka & Viitanen (1999), Eq. 4
-    RH_pct = RH * 100
-    
-    # Avoid log of zero or negative
-    if RH_pct <= RH_crit * 100:
+    if RH <= RH_crit:
         return 0.0
-    
-    log_term = np.log(RH_pct - RH_crit * 100 + 1e-6)
-    
-    # t_1 = weeks to reach M=1
-    # Simplified from original complex formula
-    W = 0 if sensitivity in (MouldSensitivity.VERY_SENSITIVE, MouldSensitivity.SENSITIVE) else 0
-    SQ = surface_quality
-    
-    t_1 = np.exp(-0.68 * np.log(T + 1e-6) - 13.9 * np.log(RH_pct + 1e-6) + 
-                  0.14 * W - 0.33 * SQ + 66.02)
-    
-    # Prevent extreme values
-    t_1 = max(0.001, min(t_1, 1e6))
-    
-    # Base growth rate
-    dM_dt_base = 1.0 / t_1
-    
-    # Apply sensitivity factor k1
-    dM_dt = k1 * dM_dt_base
-    
-    # Apply moderation factor as M approaches M_max
-    # Growth slows down as mould index increases
-    if M > 1:
-        k2_mod = max(0, 1 - (M / M_max)**2) * k2
-        dM_dt *= (1 + k2_mod)
-    
-    return dM_dt
+    limit = _growth_limit(RH, RH_crit, sensitivity)
+    k1 = (VTT_K1_FACTORS if M < 1 else VTT_K1_AFTER_ONSET)[sensitivity]
+    k2 = max(0.0, 1 - np.exp(2.3 * (M - limit)))
+    # Characteristic response time in weeks. Saturation is the upper RH limit.
+    t_1 = np.exp(-0.68 * np.log(T) - 13.9 * np.log(min(RH, 1.0) * 100)
+                 - 0.33 * surface_quality + 66.02)
+    return float(k1 * k2 / t_1)
 
 
 def _calculate_decline_rate(
@@ -468,7 +472,10 @@ def simulate_mould_index(
         dM_dt = calculate_mould_growth_rate(T, RH, M, sensitivity)
         
         # Euler integration
-        M += dM_dt * dt_weeks
+        change = dM_dt * dt_weeks
+        if change > 0:
+            change = min(change, _growth_limit(RH, RH_crit, sensitivity) - M)
+        M += change
         
         # Clamp to valid range
         M = max(0.0, min(M_max, M))

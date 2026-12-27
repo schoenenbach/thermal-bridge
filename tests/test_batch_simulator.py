@@ -45,8 +45,10 @@ class TestBatchSimulator:
     @pytest.fixture
     def sample_config(self):
         return {
-            'layer': {'thickness': 0.1},
-            'other': 5
+            "name": "Slab",
+            "variables": {"thickness": 0.1},
+            "canvas": {"bounds": [0, 1, 0, 1], "grid": 0.1},
+            "elements": [{"type": "rect", "material": "WALL", "width": "${thickness}", "height": 1}],
         }
 
     @patch('backend.core.batch_simulator.solve_scenario')
@@ -69,8 +71,24 @@ class TestBatchSimulator:
         }
 
         sim = BatchSimulator(sample_config)
-        df = sim.run_sweep('layer.thickness', 0.1, 0.3, 0.1)
+        df = sim.run_sweep('variables.thickness', 0.1, 0.3, 0.1)
         
         assert len(df) == 3
         assert df.iloc[0]['psi_value'] == 0.5
         assert df.iloc[0]['value'] == pytest.approx(0.1)
+
+
+def test_sweep_rejects_changes_to_only_the_reference():
+    simulator = BatchSimulator({
+        "name": "Slab",
+        "variables": {"length": 60, "width": 100},
+        "canvas": {"bounds": [0, 100, 0, 60], "grid": 5},
+        "elements": [{"type": "rect", "material": "WALL", "width": "${width}", "height": 60}],
+        "measurements": {"psi_reference": [{"length_mm": "${length}", "u_value": 1.5}]},
+    })
+    available = simulator.get_optimizable_parameters()
+    assert "variables.width" in available
+    assert "variables.length" not in available
+    assert "measurements.psi_reference.0.u_value" not in available
+    with pytest.raises(ValueError, match="does not change"):
+        simulator.run_sweep("variables.length", 60, 120, 10)

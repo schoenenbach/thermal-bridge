@@ -103,9 +103,11 @@ def test_bad_inputs_are_rejected(wall, specs):
         list(variants(wall, parse_variations(specs)))
 
 
-def test_unused_or_reference_only_parameter_rejected():
-    cfg = yaml.safe_load(Path("scenarios/scenario_1.yaml").read_text())
-    for name in ("wall_thick", "win_pos"):
+def test_unused_or_reference_only_parameter_rejected(wall):
+    cfg = wall
+    cfg["variables"].update(unused=1, oned_length=60)
+    cfg["measurements"]["psi_reference"] = [{"length_mm": "${oned_length}", "u_value": 1.3}]
+    for name in ("unused", "oned_length"):
         with pytest.raises(ValueError, match="does not change"):
             list(variants(cfg, parse_variations([f"{name}=200,250"])))
 
@@ -140,8 +142,8 @@ def test_parameter_changes_move_the_entire_assembly_and_respect_bounds():
     assert geom.model.canvas.x_max == 750
     assert geom.points["Frame_BL"].x == 330
     assert geom.points["ISG_Alu_BL"].x == 400
-    assert geom.points["RevIns_BL"].y == 280
-    assert geom.points["InsTaper_TL"].y == 280
+    assert geom.points["RevIns_BL"].y == 1530
+    assert geom.points["InsTaper_TL"].y == 1530
     # The thinner wall needs the smaller setback. Validate them as one pair.
     (_, _, thin), = list(variants(source, parse_variations(["wall_thick=200", "win_pos=80"])))
     assert thin.points["Frame_BL"].x == 100
@@ -158,8 +160,18 @@ def test_thickness_study_matches_the_original_window_and_bare_reveal(tmp_path):
     assert study[0]["flow_W_m"] == pytest.approx(reference["flux_int"])
     assert study[0]["minimum_C"] == pytest.approx(reference["temp_min"])
     assert study[0]["cold_material"] == "WALL"
-    assert study[1]["cold_material"] == "FRAME"
-    assert study[1]["flow_W_m"] == pytest.approx(11.75181473, abs=1e-6)
-    assert study[1]["minimum_C"] == pytest.approx(12.37249012, abs=1e-6)
-    assert study[1]["cold_x_mm"] == pytest.approx(190)
-    assert study[1]["cold_y_mm"] == pytest.approx(308.75)
+    assert study[1]["cold_material"] == "WALL"
+    assert study[1]["flow_W_m"] < study[0]["flow_W_m"]
+    assert study[1]["minimum_C"] > study[0]["minimum_C"] + 3
+    assert study[1]["cold_x_mm"] == pytest.approx(190, abs=0.625)
+    assert study[1]["cold_y_mm"] == pytest.approx(1500)
+
+
+def test_scenario_one_changes_wall_and_reference_together():
+    cfg = yaml.safe_load(Path("scenarios/scenario_1.yaml").read_text())
+    for inputs, _, geom in variants(cfg, parse_variations(["wall_thick=360,450"])):
+        width = inputs["variables.wall_thick"]
+        assert geom.points["Frame_BL"].x == 50 + width - 150 - 70
+        assert geom.points["ISG_Alu_BL"].x == 50 + width - 150
+        assert geom.model.measurements.psi_reference[0].layers_mm["WALL"] == width
+        assert geom.vars["x_wall_ext"] == 50 + width

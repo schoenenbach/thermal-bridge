@@ -34,7 +34,7 @@ from backend.solver.build_solver import build
 from backend.core.geometry_builder import generate_scenario, COLOR_MAP, scenario_to_canvas
 
 from streamlit_drawable_canvas import st_canvas
-from backend.core.mold_analysis import calculate_surface_humidity, plot_mold_risk_map
+from backend.core.mold_analysis import plot_indoor_humidity
 from library.room_profile_registry import RoomProfileRegistry
 
 st.set_page_config(page_title="Thermal Bridge Simulator", layout="wide")
@@ -475,6 +475,11 @@ with tab_studio:
                     if results.get("psi_value") is None:
                         st.caption("Add measurements.psi_reference to calculate Ψ.")
 
+                if results.get("flux_fixed"):
+                    st.caption(f"Heat flows in W/m · interior {results['flux_int']:.3f} · "
+                               f"exterior {results['flux_ext']:.3f} · "
+                               f"fixed materials {results['flux_fixed']:.3f}")
+
                 # Store for report
                 simple_results = {k: v["value"] for k, v in measurements.items() if v.get("value") is not None}
                 st.session_state['last_simulation_results'] = simple_results
@@ -504,31 +509,14 @@ with tab_studio:
                     st.markdown("---")
                     st.subheader("🦠 Mold Risk Analysis")
                     
-                    if 'temp' in results:
-                        temp_field = results['temp']
-                        t_int_val = active_data.get('boundary_conditions', {}).get('convective', {}).get('internal', {}).get('T', 20.0)
-                        rh_grid = calculate_surface_humidity(temp_field, t_int_val, indoor_rh / 100.0)
-                        
-                        x_c, y_c = None, None
-                        if 'mesh' in results:
-                            x_c = results['mesh'].get('x_coords')
-                            y_c = results['mesh'].get('y_coords')
-                        
-                        mold_filename = f"mold_risk_{active_name}.png"
-                        
-                        if x_c is not None and y_c is not None:
-                            w_mm, h_mm = 0, 0
-                        else:
-                            b = active_data.get('canvas', {}).get('bounds', [0, 500, 0, 500])
-                            w_mm = b[1] - b[0] if len(b) >= 4 else 500
-                            h_mm = b[3] - b[2] if len(b) >= 4 else 500
-                        
-                        mold_buf = plot_mold_risk_map(rh_grid, width_mm=w_mm, height_mm=h_mm,
-                                           filename=None, x_coords=x_c, y_coords=y_c)
-                        st.image(mold_buf, caption=f"Mold Risk (Ti={t_int_val}°C, RHi={indoor_rh}%)")
+                    faces = results["indoor_faces"]
+                    if faces["temperature"].size:
+                        ti = results["conditions"]["ti"]
+                        st.image(plot_indoor_humidity(faces, ti, indoor_rh / 100.0),
+                                 caption=f"Exposed indoor surfaces at {ti:g} °C and {indoor_rh}% indoor RH")
                     else:
-                        st.warning("Temperature field not found in results.")
-                        
+                        st.info("No exposed indoor surfaces in this model.")
+
             except Exception as e:
                 st.error(f"Simulation Error: {e}")
                 import traceback
@@ -718,28 +706,26 @@ with tab_compare:
                      res_prop = solve_scenario(defprog, use_adaptive_mesh=True, return_plot_data=True)
                      
                 st.success("Simulations Complete!")
+                if res_ref["indoor_faces"]["assessed_materials"] != res_prop["indoor_faces"]["assessed_materials"]:
+                    st.warning("The assessed indoor materials differ. Check the exposed faces before comparing minima.")
                 
                 # --- Analysis ---
                 
                 # Table
                 st.subheader("Performance Comparison")
                 
-                # Extract Metrics
-                def get_metric(res, name):
-                    return res.get('measurements', {}).get(name, {}).get('value')
-                
                 metrics = []
                 # Psi
-                psi_r = get_metric(res_ref, "Psi")
-                psi_p = get_metric(res_prop, "Psi")
+                psi_r = res_ref.get("psi_value")
+                psi_p = res_prop.get("psi_value")
                 if psi_r is not None and psi_p is not None:
                     diff = psi_p - psi_r
                     pct = (diff / psi_r * 100.0) if psi_r != 0 else 0.0
                     metrics.append({"Metric": "Psi-Value [W/mK]", "Reference": psi_r, "Proposed": psi_p, "Diff": diff, "% Change": pct})
                     
                 # fRsi
-                frsi_r = get_metric(res_ref, "fRsi")
-                frsi_p = get_metric(res_prop, "fRsi")
+                frsi_r = res_ref.get("frsi_factor")
+                frsi_p = res_prop.get("frsi_factor")
                 if frsi_r is not None and frsi_p is not None:
                     diff = frsi_p - frsi_r
                     pct = (diff / frsi_r * 100.0) if frsi_r != 0 else 0.0

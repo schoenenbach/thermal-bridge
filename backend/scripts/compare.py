@@ -14,7 +14,7 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from matplotlib.colors import to_hex
 
-from backend.core.batch_simulator import get_nested_value, set_nested_value
+from backend.core.batch_simulator import set_nested_value, validate_sweep_axis
 from backend.core.declarative_geometry import DeclarativeGeometry
 from backend.core.geometry import MaterialID
 from backend.core.simulation_engine import solve_scenario
@@ -36,13 +36,6 @@ def parse_variations(specs):
             raise ValueError(f"Use distinct finite values for {name}")
         variations[path] = values
     return variations
-
-
-def _model_inputs(geom):
-    """Ignore descriptions, unused variables and reference-only changes."""
-    shapes = [(s.material_id, s.lambda_w_mk, [(p.x, p.y) for p in s.points])
-              for s in geom.get_regions()]
-    return (geom.model.canvas, geom.model.boundary_conditions, geom.model.refinement_zones, shapes)
 
 
 def _prepare(cfg):
@@ -68,23 +61,7 @@ def variants(source, variations):
         yield {}, source, base
         return
     for path, values in variations.items():
-        try:
-            original = get_nested_value(source, path)
-        except (KeyError, ValueError) as exc:
-            raise ValueError(f"Unknown parameter {path!r}") from exc
-        if type(original) not in (int, float):
-            raise ValueError(f"{path} must be a numeric input")
-        # Check each axis separately. A second varying parameter can otherwise
-        # disguise a disconnected control, e.g. a thickness used only for Ψ.
-        different = next((v for v in values if v != original), None)
-        if different is not None:
-            trial = deepcopy(source)
-            set_nested_value(trial, path, different)
-            # This probe is never solved. Cross-variable bounds only make sense
-            # for the complete combinations checked below.
-            trial.pop("variable_info", None)
-            if _model_inputs(_prepare(trial)) == _model_inputs(base):
-                raise ValueError(f"{path} does not change the geometry, materials, mesh or boundaries")
+        validate_sweep_axis(source, base, path, values)
 
     for values in product(*variations.values()):
         cfg = deepcopy(source)
@@ -145,8 +122,12 @@ def summarize(result, baseline, target):
         "indoor_C": conditions["ti"], "outdoor_C": conditions["te"],
         "design_Rsi": conditions["rsi"], "Rse": conditions["rse"],
         "surface_Rsi": conditions["surface_rsi"],
+        "surface_overrides": ", ".join(f"{key} {r:g}" for key, r in conditions["surface_overrides"].items()),
+        "assessed_materials": ", ".join(result["indoor_faces"]["assessed_materials"]),
         "flow_W_m": result["flux_int"], "delta_flow_W_m": delta("flux_int"),
-        "balance_W_m": result["flux_int"] + result["flux_ext"],
+        "fixed_flow_W_m": result["flux_fixed"],
+        "balance_W_m": result["flux_int"] + result["flux_ext"] + result["flux_fixed"],
+        "window_reference_W_mK": result["window_reference_conductance"],
         "L2D_W_mK": result["l2d"], "reference_W_mK": result["reference_conductance"],
         "psi_W_mK": result["psi_value"], "delta_psi_W_mK": delta("psi_value"),
         "minimum_C": result["temp_min"], "delta_minimum_K": delta("temp_min"),
@@ -183,6 +164,7 @@ def compare(paths, output, *, variations=None, target=None, adaptive=True, plots
                 **summarize(result, baseline, target),
                 **{f"measurement.{k}": v["value"] for k, v in result["measurements"].items()},
             }
+            row["assessment_changed"] = bool(rows and row["assessed_materials"] != rows[0]["assessed_materials"])
             rows.append(row)
             details.append({
                 "row": row,

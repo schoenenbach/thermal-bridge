@@ -47,8 +47,8 @@ class CavityRegion:
     
     Attributes:
         cells: List of (row, col) tuples identifying cavity cells
-        d: Cavity thickness perpendicular to heat flow (m)
-        b: Cavity breadth parallel to heat flow (m)
+        d: Cavity thickness along heat flow (m)
+        b: Cavity breadth transverse to heat flow (m)
         aspect_ratio: b/d ratio
         bounds: (row_min, row_max, col_min, col_max) bounding box
         lambda_eq: Currently assigned equivalent conductivity (W/mK)
@@ -164,8 +164,7 @@ def _create_cavity_region(
     col_min, col_max = min(cols), max(cols)
     
     # Cavity dimensions
-    # d = thickness (x-direction, across heat flow)
-    # b = breadth (y-direction, along heat flow)
+    # d follows horizontal heat flow and b is the transverse breadth.
     d = (col_max - col_min + 1) * dx_m
     b = (row_max - row_min + 1) * dy_m
     
@@ -200,12 +199,12 @@ def calculate_lambda_eq(
     - h_r: Radiative heat transfer coefficient
     
     Args:
-        d: Cavity thickness (m) - perpendicular to heat flow
+        d: Cavity thickness (m) - along heat flow
         T_hot: Temperature of warm surface (°C)
         T_cold: Temperature of cold surface (°C)
         eps_1: Emissivity of hot surface (0-1)
         eps_2: Emissivity of cold surface (0-1)
-        b: Cavity breadth (m) - parallel to heat flow (optional, for aspect ratio correction)
+        b: Cavity breadth (m) - transverse to heat flow (optional, for aspect ratio correction)
         
     Returns:
         Equivalent thermal conductivity λ_eq (W/mK)
@@ -220,37 +219,17 @@ def calculate_lambda_eq(
     T_mean_C = (T_hot + T_cold) / 2
     T_mean_K = T_mean_C + T_KELVIN_OFFSET
     
-    # --- Convective coefficient h_a ---
-    # ISO 10077-2 / EN 673 formula for vertical cavities
-    # h_a = max(0.025/d, C × (ΔT)^n)
-    # For vertical cavity: C = 0.73, n = 0.25 (simplified Rayleigh correlation)
-    
-    if delta_T > 0.01:  # Avoid division by zero
-        # Grashof-based correlation (simplified)
-        h_a_convection = 0.73 * (delta_T ** 0.25)
-    else:
-        h_a_convection = 0.0
-    
-    # Pure conduction limit for still air
-    h_a_conduction = 0.025 / d  # λ_air ≈ 0.025 W/mK
-    
-    h_a = max(h_a_conduction, h_a_convection)
-    
-    # --- Radiative coefficient h_r ---
-    # h_r = 4 × σ × T_m³ × E_eff
-    # E_eff = 1 / (1/ε₁ + 1/ε₂ - 1)  (effective emissivity for parallel plates)
-    
-    E_eff = 1.0 / (1.0 / eps_1 + 1.0 / eps_2 - 1.0)
-    h_r = 4.0 * STEFAN_BOLTZMANN * (T_mean_K ** 3) * E_eff
-    
-    # --- Total equivalent conductivity ---
-    h_total = h_a + h_r
-    lambda_eq = d * h_total
-    
-    # Reasonable bounds
-    lambda_eq = max(0.025, min(lambda_eq, 5.0))
-    
-    return lambda_eq
+    if not (0 < eps_1 <= 1 and 0 < eps_2 <= 1) or (b is not None and b <= 0):
+        raise ValueError("Invalid cavity breadth or emissivity")
+    # Rectangular, unventilated cavity with horizontal heat flow.
+    h_a = 0.025 / d
+    if b is None or b >= 0.005:
+        h_a = max(h_a, 0.73 * np.cbrt(delta_T))
+    ratio = d / b if b is not None else 0.0
+    view = (1 + np.hypot(1, ratio) - ratio) / 2
+    emissivity = 1 / (1 / eps_1 + 1 / eps_2 - 1)
+    h_r = 4 * STEFAN_BOLTZMANN * T_mean_K ** 3 * emissivity * view
+    return float(d * (h_a + h_r))
 
 
 def get_cavity_surface_temperatures(

@@ -23,7 +23,7 @@ from io import BytesIO
 sys.path.append(os.getcwd())
 
 from backend.core.solver import plot_geometry, plot_temperature_map
-from backend.core.mold_analysis import plot_mold_risk_map
+from backend.core.mold_analysis import plot_indoor_humidity, plot_mold_risk_map
 from backend.core.simulation_engine import solve_scenario
 from backend.core.declarative_geometry import DeclarativeGeometry
 
@@ -50,6 +50,15 @@ def test_plot_mold_risk_buffer():
     buf.seek(0)
     assert buf.read().startswith(b'\x89PNG')
 
+def test_indoor_humidity_plot_includes_condensation():
+    faces = {
+        "temperature": np.array([5.0, 13.0]),
+        "segments": np.array([[[0, 0], [0, 10]], [[0, 10], [10, 10]]]),
+    }
+    buf = plot_indoor_humidity(faces, temp_air=20.0, rh_air=0.5)
+    assert buf.read().startswith(b'\x89PNG')
+
+
 def test_solve_scenario_return_plot():
     # minimalist scenario matching one of the iso cases or simple custom
     scenario_def = {
@@ -61,6 +70,7 @@ def test_solve_scenario_return_plot():
             "elements": [
                 {"type": "rect", "material": 2, "params": {"x": 0, "y": 0, "width": 500, "height": 500}}
             ],
+            "boundary_conditions": {"dirichlet": {"left": 20.0, "right": -5.0}},
             "variables": {"wall_thick": 360}
         }
     }

@@ -170,6 +170,26 @@ class DeclarativeGeometry(SketchGeometry):
         return next((name for name, mid in vars(MaterialID).items() if mid == solver_id),
                     str(solver_id))
 
+    def _storage_property(self, mid, key, fallback):
+        name = self.material_name(mid)
+        local = self.local_materials.get(name)
+        value = getattr(local, key, None)
+        if value is not None:
+            return value
+        prop = MaterialRegistry.get().get_by_id(name)
+        if prop is not None:
+            return getattr(prop, key)
+        legacy_id = getattr(MaterialID, name, None)
+        if legacy_id is not None:
+            return fallback(legacy_id)
+        raise ValueError(f"Transient simulation requires {key} for material {name!r}")
+
+    def get_material_density(self, material_id):
+        return self._storage_property(material_id, "density", super().get_material_density)
+
+    def get_material_heat_capacity(self, material_id):
+        return self._storage_property(material_id, "heat_capacity", super().get_material_heat_capacity)
+
     def _setup_canvas(self):
         self.set_canvas(
             x_min=self.model.canvas.x_min,
@@ -188,7 +208,10 @@ class DeclarativeGeometry(SketchGeometry):
         
         # 1. Direct Integer (Legacy or Solver ID)
         if isinstance(mat_val, int):
-            return (mat_val, 0.025) # Default lambda? Or lookup?
+            name = self.material_name(mat_val)
+            if name == str(mat_val):
+                raise ValueError(f"Unknown numeric material ID {mat_val}")
+            mat_val = name
             
         # 2. String Lookup
         prop = self.local_materials.get(mat_val) or MaterialRegistry.get().get_by_id(mat_val)
@@ -209,6 +232,7 @@ class DeclarativeGeometry(SketchGeometry):
             "CONCRETE": (MaterialID.CONCRETE, 1.15),
             "WOOD": (MaterialID.WOOD, 0.12),
             "FRAME": (MaterialID.FRAME, MAT_FRAME_EQ),
+            "SPACER": (MaterialID.SPACER, 0.14),
             "GLASS": (MaterialID.GLASS, MAT_GLASS_UG11),
             "ALUMINUM": (MaterialID.ALUMINUM, MAT_ALUMINUM),
             "AIR_INT": (MaterialID.AIR_INT, 0.025),
@@ -262,6 +286,20 @@ class DeclarativeGeometry(SketchGeometry):
         if 'lambda' in el_dict and el_dict['lambda'] is not None:
             mat_lambda = float(el_dict['lambda'])
             
+        if el_type == "window_detail":
+            for key, material in (("mat_frame_lambda", "FRAME"), ("mat_glass_lambda", "GLASS")):
+                if material in self.local_materials:
+                    p.setdefault(key, self.local_materials[material].lambda_val)
+        if p.get("cavity_emissivity") is not None:
+            from backend.core.cavity import calculate_lambda_eq
+            if el_type != "rect" or mat_id != MaterialID.CAVITY:
+                raise ValueError("cavity_emissivity requires a rectangular CAVITY")
+            # Horizontal heat flow, reference mean temperature 10 °C and 10 K difference.
+            eps = float(p.pop("cavity_emissivity"))
+            mat_lambda = calculate_lambda_eq(float(p["width"]) / 1000, 15, 5, eps, eps,
+                                            b=float(p["height"]) / 1000)
+        if not (0 < mat_lambda < math.inf):
+            raise ValueError(f"Invalid conductivity for {name}")
         p['name'] = name
         p['material_id'] = mat_id
         p['lambda_val'] = mat_lambda
@@ -342,39 +380,15 @@ class DeclarativeGeometry(SketchGeometry):
                 grading=z.grading
             ))
         
-        # 2. Auto-generate zones at material boundaries (lower priority)
+        # Geometric grading starts at each critical material coordinate.
+        # This avoids refining the entire bounding box of a long wall.
         config = self.get_canvas_config()
-        default_dx = config.default_dx_mm
-        
-        # Heuristics for auto-refinement:
-        # - Halo width: 2x default cell size around each element
-        # - Fine resolution: 1/4 of default (e.g., 2.5mm -> 0.625mm)
-        # - Priority: -1 (lower than any explicit zone with priority >= 0)
-        halo_width = default_dx * 2
-        fine_dx = max(0.25, default_dx / 4)  # Minimum 0.25mm to avoid excessive cells
-        
-        for region in self.get_regions():
-            x_min, x_max, y_min, y_max = region.bounds
-            
-            # Skip very small regions or canvas-sized regions
-            region_width = x_max - x_min
-            region_height = y_max - y_min
-            
-            if region_width < 1.0 or region_height < 1.0:
-                continue
-            if region_width >= config.width_mm * 0.9 and region_height >= config.height_mm * 0.9:
-                continue
-                
+        dh = config.default_dx_mm
+        if dh > 0.25 and len(self.get_regions()) > 1:
             zones.append(RefinementZone(
-                x_min=max(config.x_min_mm, x_min - halo_width),
-                x_max=min(config.x_max_mm, x_max + halo_width),
-                y_min=max(config.y_min_mm, y_min - halo_width),
-                y_max=min(config.y_max_mm, y_max + halo_width),
-                target_dx=fine_dx,
-                target_dy=fine_dx,
-                priority=-1  # Lower than explicit zones
+                config.x_min_mm, config.x_max_mm, config.y_min_mm, config.y_max_mm,
+                max(0.25, dh / 4), priority=-1, grading=1.25,
             ))
-        
         return zones
 
     def get_boundary_conditions(self) -> dict:
