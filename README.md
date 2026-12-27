@@ -184,6 +184,23 @@ The monthly Glaser check flags supersaturation at layer interfaces.
 It does not track annual condensate accumulation or drying. The VTT
 approximation uses a [climate-dependent growth limit](https://arxiv.org/pdf/1804.02992#page=8).
 
+### Reveal infill before facade insulation
+
+For flush-mounted windows with retained masonry rebates and 60 mm internal
+reveal infill, see the [German comparison and recommendations](docs/laibung_ohne_fassadendaemmung.md).
+Scenario 13 and its alternatives compare aerated concrete, mineral insulation,
+continuous reveal lining, and a local external insulation band for 360/450 mm walls.
+
+```bash
+python3 -m backend.scripts.compare_reveal_infill --checks
+
+# Compare the previous position behind the rebate, including a U=1.3 sensitivity
+python3 -m backend.scripts.compare_window_position --export-scenarios
+```
+
+The study documents its geometry assumptions and numerical limits. These
+extended scenarios omit Ψ because they do not define a reference assembly.
+
 ### Importing DXF/CAD
 The importer converts DXF drawing units to mm before filtering polygons.
 Unitless drawings are assumed to use mm.

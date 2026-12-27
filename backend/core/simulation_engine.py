@@ -182,7 +182,8 @@ def _surface_measurements(geom, temp, grid_map, Gh, Gv, dx, dy, cond, offsets):
     for boundary, mid in (("internal", MaterialID.AIR_INT), ("external", MaterialID.AIR_EXT)):
         faces[boundary] = _faces(temp, grid_map, Gh, Gv, grid_map == mid, cond,
                                  dx, dy, offsets, origin)
-    indoor = {"temperature": faces["internal"][0], "segments": faces["internal"][-1]}
+    indoor = {"temperature": faces["internal"][0], "material_ids": faces["internal"][1],
+              "segments": faces["internal"][-1]}
     window = {geom.material_id("FRAME"), geom.material_id("GLASS")}
     assessed_materials = set()
     for metric in geom.model.measurements.surface_metrics:
